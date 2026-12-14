@@ -1,0 +1,63 @@
+# Pivot-IR
+
+**Pivot-IR** is a local-first Digital Forensics & Incident Response (DFIR) and Threat Hunting workbench designed around deterministic ingestion, cryptographic provenance, portable case bundles, and fail-closed security boundaries.
+
+> **Current Milestone:** Phase 1 — Repository Foundation, Canonical Schema & Portable Case Backbone.
+
+## Core Design Principles
+
+- **Portable, Self-Contained Cases (`cases/<case-id>/`):** Every case lives in a single portable directory containing `case.json` (manifest & audit head anchor), `case.db` (SQLite WAL state, entity graph, findings, approvals, proposals, append-only `audit_log`), `analytics.duckdb` (high-volume timeline events and non-destructive `artifact_skew`), `artifacts/` (read-only `0444` SHA-256 archived evidence), `notes/`, and `reports/`.
+- **Zero-Secret Case Boundaries:** API keys and credentials are never stored inside `cases/<case-id>/`. Secrets live exclusively in the OS Keyring or an Argon2id + AES-256-GCM encrypted local vault (`~/.config/pivot-ir/vault.enc`, `0600`), unlocked via TTY prompt or `PIVOT_VAULT_PASSPHRASE_FD`.
+- **Fail-Closed Portable Case Validation:** Opening a case runs `CaseValidator` across 4 stages (symlink/FIFO/socket sweep, SQLite `trusted_schema=OFF` & trigger/split-brain audit, DuckDB `BASE TABLE` & macro audit, and `audit_log` hash-chain verification) and resets any imported `validated` proposals back to `staged`.
+- **Collision-Free Provenance & Deterministic Canonicalization:** All entity and event hashes use domain-tagged JSON-tuple SHA-256 (`sha256_tuple`) and per-kind IOC normalization (`canonicalize`).
+
+## Installation
+
+### Option 1: Pixi (Recommended)
+
+[Pixi](https://pixi.sh) manages Python 3.12+, Node 22+, `libmagic`, and `yara-python` (`linux-64` / `osx-64` conda-forge targets; `libmagic` is installed across all platforms):
+
+```bash
+pixi install
+pixi run pivot --version
+```
+
+### Option 2: Standard Python Virtual Environment (PEP 621)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+pivot --version
+```
+
+## Quick Start
+
+```bash
+# Initialize a new portable case (defaults to ./cases)
+pixi run pivot init "Phishing Triage" --tlp AMBER
+
+# List, inspect, and validate cases
+pixi run pivot case list
+pixi run pivot case info <case-id>
+pixi run pivot case validate <case-id>
+
+# Verify the append-only audit hash chain
+pixi run pivot audit verify <case-id>
+
+# Store and list isolated credentials (interactive TTY or --value-fd)
+pixi run pivot secret set VIRUSTOTAL_API_KEY --vault-only
+pixi run pivot secret list --vault-only
+```
+
+See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md) for full CLI flags, environment variables, and headless file-descriptor usage.
+
+## Documentation
+
+- **User Guide:** [docs/user/quickstart-and-secrets.md](docs/user/quickstart-and-secrets.md)
+- **Developer Architecture & Schema:** [docs/dev/architecture-and-schema.md](docs/dev/architecture-and-schema.md)
+- **Contributing & Quality Gates:** [CONTRIBUTING.md](CONTRIBUTING.md)
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).

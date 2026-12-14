@@ -1,0 +1,359 @@
+"""Hardened DuckDB timeline store with serialized writes and non-destructive clock skew."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Final
+
+import duckdb
+
+from pivot_ir.core.canonicalize import canonical_json
+from pivot_ir.core.errors import SchemaMigrationError
+from pivot_ir.core.models import (
+    EffectiveEvent,
+    Event,
+    EventEntity,
+    normalize_utc_datetime,
+)
+
+CURRENT_DUCKDB_SCHEMA_VERSION: Final[int] = 1
+
+HARDENED_DUCKDB_CONFIG: Final[dict[str, bool | str]] = {
+    "enable_external_access": False,
+    "autoinstall_known_extensions": False,
+    "autoload_known_extensions": False,
+    "allow_persistent_secrets": False,
+}
+
+EFFECTIVE_EVENTS_VIEW_SQL: Final[str] = """
+CREATE OR REPLACE VIEW effective_events AS
+SELECT
+    e.*,
+    COALESCE(s.clock_skew_ms, 0) AS clock_skew_ms,
+    e.timestamp_utc + (COALESCE(s.clock_skew_ms, 0) * INTERVAL '1 millisecond')
+        AS effective_timestamp_utc
+FROM events e
+LEFT JOIN artifact_skew s ON e.artifact_id = s.artifact_id
+"""
+
+_CREATE_SCHEMA_META_SQL: Final[str] = """
+CREATE TABLE IF NOT EXISTS schema_meta (
+    schema_version INTEGER PRIMARY KEY,
+    updated_at TIMESTAMPTZ NOT NULL
+)
+"""
+
+_CREATE_EVENTS_SQL: Final[str] = """
+CREATE TABLE IF NOT EXISTS events (
+    event_id VARCHAR PRIMARY KEY,
+    case_id VARCHAR NOT NULL,
+    timestamp_utc TIMESTAMPTZ NOT NULL,
+    timestamp_raw VARCHAR NOT NULL,
+    tz_assumed VARCHAR,
+    source_type VARCHAR NOT NULL,
+    event_category VARCHAR NOT NULL DEFAULT '',
+    action VARCHAR NOT NULL DEFAULT '',
+    summary VARCHAR NOT NULL DEFAULT '',
+    severity VARCHAR NOT NULL DEFAULT 'info',
+    host VARCHAR,
+    user_name VARCHAR,
+    process_name VARCHAR,
+    src_ip VARCHAR,
+    dst_ip VARCHAR,
+    artifact_id VARCHAR NOT NULL,
+    raw_offset VARCHAR NOT NULL,
+    normalized_json JSON NOT NULL,
+    raw_preview VARCHAR NOT NULL DEFAULT ''
+)
+"""
+
+_CREATE_ARTIFACT_SKEW_SQL: Final[str] = """
+CREATE TABLE IF NOT EXISTS artifact_skew (
+    artifact_id VARCHAR PRIMARY KEY,
+    clock_skew_ms BIGINT NOT NULL DEFAULT 0
+)
+"""
+
+_CREATE_EVENT_ENTITIES_SQL: Final[str] = """
+CREATE TABLE IF NOT EXISTS event_entities (
+    event_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    artifact_id VARCHAR NOT NULL,
+    role VARCHAR NOT NULL,
+    PRIMARY KEY (event_id, entity_id, role)
+)
+"""
+
+
+class DuckDBTimelineStore:
+    """Thread-safe, hardened DuckDB implementation of `TimelineStore`."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._write_lock = threading.RLock()
+        self._conn = duckdb.connect(str(db_path), config=dict(HARDENED_DUCKDB_CONFIG))
+        try:
+            self._run_migrations()
+        except Exception:
+            self._conn.close()
+            raise
+
+    @property
+    def connection(self) -> duckdb.DuckDBPyConnection:
+        """Return the underlying DuckDB connection (cursors for reads, lock for writes)."""
+        return self._conn
+
+    def _run_migrations(self) -> None:
+        with self._write_lock:
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                self._conn.execute(_CREATE_SCHEMA_META_SQL)
+                row = self._conn.execute("SELECT MAX(schema_version) FROM schema_meta").fetchone()
+                current_version = int(row[0]) if row is not None and row[0] is not None else 0
+                if current_version > CURRENT_DUCKDB_SCHEMA_VERSION:
+                    raise SchemaMigrationError(
+                        f"Unsupported DuckDB schema version {current_version}; "
+                        f"maximum supported is {CURRENT_DUCKDB_SCHEMA_VERSION}."
+                    )
+                if current_version < 1:
+                    self._conn.execute(_CREATE_EVENTS_SQL)
+                    self._conn.execute(_CREATE_ARTIFACT_SKEW_SQL)
+                    self._conn.execute(_CREATE_EVENT_ENTITIES_SQL)
+                    self._conn.execute(
+                        "INSERT INTO schema_meta (schema_version, updated_at) "
+                        "VALUES (?, CURRENT_TIMESTAMP)",
+                        [CURRENT_DUCKDB_SCHEMA_VERSION],
+                    )
+                self._conn.execute(EFFECTIVE_EVENTS_VIEW_SQL)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def replace_artifact_events(
+        self,
+        artifact_id: str,
+        events: Sequence[Event],
+        event_entities: Sequence[EventEntity],
+        *,
+        clock_skew_ms: int = 0,
+    ) -> int:
+        with self._write_lock:
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                self._conn.execute(
+                    "DELETE FROM event_entities WHERE artifact_id = ?",
+                    [artifact_id],
+                )
+                self._conn.execute(
+                    "DELETE FROM events WHERE artifact_id = ?",
+                    [artifact_id],
+                )
+                if events:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO events (
+                            event_id, case_id, timestamp_utc, timestamp_raw, tz_assumed,
+                            source_type, event_category, action, summary, severity,
+                            host, user_name, process_name, src_ip, dst_ip,
+                            artifact_id, raw_offset, normalized_json, raw_preview
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [
+                            (
+                                ev.event_id,
+                                ev.case_id,
+                                normalize_utc_datetime(ev.timestamp_utc),
+                                ev.timestamp_raw,
+                                ev.tz_assumed,
+                                ev.source_type,
+                                ev.event_category,
+                                ev.action,
+                                ev.summary,
+                                ev.severity,
+                                ev.host,
+                                ev.user_name,
+                                ev.process_name,
+                                ev.src_ip,
+                                ev.dst_ip,
+                                ev.artifact_id,
+                                ev.raw_offset,
+                                canonical_json(ev.normalized_json),
+                                ev.raw_preview,
+                            )
+                            for ev in events
+                        ],
+                    )
+                if event_entities:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO event_entities (event_id, entity_id, artifact_id, role)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        [
+                            (link.event_id, link.entity_id, link.artifact_id, link.role.value)
+                            for link in event_entities
+                        ],
+                    )
+                self._conn.execute(
+                    """
+                    INSERT INTO artifact_skew (artifact_id, clock_skew_ms)
+                    VALUES (?, ?)
+                    ON CONFLICT (artifact_id) DO UPDATE SET clock_skew_ms = excluded.clock_skew_ms
+                    """,
+                    [artifact_id, clock_skew_ms],
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return len(events)
+
+    def set_artifact_skew(self, artifact_id: str, clock_skew_ms: int) -> None:
+        with self._write_lock:
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO artifact_skew (artifact_id, clock_skew_ms)
+                    VALUES (?, ?)
+                    ON CONFLICT (artifact_id) DO UPDATE SET clock_skew_ms = excluded.clock_skew_ms
+                    """,
+                    [artifact_id, clock_skew_ms],
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def query_effective_events(
+        self,
+        case_id: str,
+        *,
+        artifact_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[EffectiveEvent]:
+        cursor = self._conn.cursor()
+        try:
+            if artifact_id is None:
+                rows = cursor.execute(
+                    """
+                    SELECT
+                        event_id, case_id, timestamp_utc, timestamp_raw, tz_assumed,
+                        source_type, event_category, action, summary, severity,
+                        host, user_name, process_name, src_ip, dst_ip,
+                        artifact_id, raw_offset, normalized_json, raw_preview,
+                        clock_skew_ms, effective_timestamp_utc
+                    FROM effective_events
+                    WHERE case_id = ?
+                    ORDER BY effective_timestamp_utc ASC, event_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [case_id, limit, offset],
+                ).fetchall()
+            else:
+                rows = cursor.execute(
+                    """
+                    SELECT
+                        event_id, case_id, timestamp_utc, timestamp_raw, tz_assumed,
+                        source_type, event_category, action, summary, severity,
+                        host, user_name, process_name, src_ip, dst_ip,
+                        artifact_id, raw_offset, normalized_json, raw_preview,
+                        clock_skew_ms, effective_timestamp_utc
+                    FROM effective_events
+                    WHERE case_id = ? AND artifact_id = ?
+                    ORDER BY effective_timestamp_utc ASC, event_id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    [case_id, artifact_id, limit, offset],
+                ).fetchall()
+        finally:
+            cursor.close()
+        return [self._row_to_effective_event(r) for r in rows]
+
+    def event_exists(self, case_id: str, event_id: str) -> bool:
+        cursor = self._conn.cursor()
+        try:
+            row = cursor.execute(
+                "SELECT 1 FROM events WHERE case_id = ? AND event_id = ? LIMIT 1",
+                [case_id, event_id],
+            ).fetchone()
+        finally:
+            cursor.close()
+        return row is not None
+
+    def existing_event_ids(self, case_id: str, event_ids: Sequence[str]) -> set[str]:
+        unique_ids = list(dict.fromkeys(event_ids))
+        if not unique_ids:
+            return set()
+        found: set[str] = set()
+        cursor = self._conn.cursor()
+        try:
+            chunk_size = 500
+            for start in range(0, len(unique_ids), chunk_size):
+                chunk = unique_ids[start : start + chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                query = (
+                    f"SELECT event_id FROM events "  # noqa: S608
+                    f"WHERE case_id = ? AND event_id IN ({placeholders})"
+                )
+                rows = cursor.execute(query, [case_id, *chunk]).fetchall()
+                for r in rows:
+                    found.add(str(r[0]))
+        finally:
+            cursor.close()
+        return found
+
+    def count_events(self, case_id: str, *, artifact_id: str | None = None) -> int:
+        cursor = self._conn.cursor()
+        try:
+            if artifact_id is None:
+                row = cursor.execute(
+                    "SELECT COUNT(*) FROM events WHERE case_id = ?",
+                    [case_id],
+                ).fetchone()
+            else:
+                row = cursor.execute(
+                    "SELECT COUNT(*) FROM events WHERE case_id = ? AND artifact_id = ?",
+                    [case_id, artifact_id],
+                ).fetchone()
+        finally:
+            cursor.close()
+        return int(row[0]) if row is not None else 0
+
+    def close(self) -> None:
+        """Close the DuckDB connection."""
+        with self._write_lock:
+            self._conn.close()
+
+    @staticmethod
+    def _row_to_effective_event(row: tuple[Any, ...]) -> EffectiveEvent:
+        norm_raw = row[17]
+        norm_json = json.loads(norm_raw) if isinstance(norm_raw, str) else dict(norm_raw or {})
+        return EffectiveEvent(
+            event_id=str(row[0]),
+            case_id=str(row[1]),
+            timestamp_utc=row[2],
+            timestamp_raw=str(row[3]),
+            tz_assumed=str(row[4]) if row[4] is not None else None,
+            source_type=str(row[5]),
+            event_category=str(row[6]),
+            action=str(row[7]),
+            summary=str(row[8]),
+            severity=str(row[9]),
+            host=str(row[10]) if row[10] is not None else None,
+            user_name=str(row[11]) if row[11] is not None else None,
+            process_name=str(row[12]) if row[12] is not None else None,
+            src_ip=str(row[13]) if row[13] is not None else None,
+            dst_ip=str(row[14]) if row[14] is not None else None,
+            artifact_id=str(row[15]),
+            raw_offset=str(row[16]),
+            normalized_json=norm_json,
+            raw_preview=str(row[18]),
+            clock_skew_ms=int(row[19]),
+            effective_timestamp_utc=row[20],
+        )

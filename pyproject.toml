@@ -1,0 +1,113 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pivot-ir"
+version = "0.1.0"
+description = "Local-first DFIR & Threat Hunting workbench with deterministic ingestion, canonical provenance, and policy-governed agentic analysis."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [
+    { name = "Pivot-IR Contributors" },
+]
+keywords = ["dfir", "incident-response", "threat-hunting", "forensics", "duckdb", "sqlite"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    "pydantic>=2.7",
+    "typer>=0.12",
+    "duckdb>=1.1",
+    "sqlglot>=25.0",
+    "keyring>=25.0",
+    "cryptography>=42.0",
+    "argon2-cffi>=23.1",
+    "idna>=3.7",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML>=6.0",
+]
+
+[project.scripts]
+pivot = "pivot_ir.cli.main:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML>=6.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["pivot_ir"]
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
+
+[tool.pixi.dependencies]
+python = ">=3.12,<3.14"
+nodejs = ">=22,<23"
+libmagic = "*"
+
+# conda-forge publishes yara-python for linux-64 and osx-64 (not osx-arm64/win-64)
+[tool.pixi.target.linux-64.dependencies]
+yara-python = "*"
+
+[tool.pixi.target.osx-64.dependencies]
+yara-python = "*"
+
+[tool.pixi.pypi-dependencies]
+pivot-ir = { path = ".", editable = true }
+
+[tool.pixi.environments]
+default = { features = ["dev"], solve-group = "default" }
+
+[tool.pixi.tasks]
+test = "pytest"
+lint-ruff = "ruff check pivot_ir tests"
+lint-mypy = "mypy pivot_ir"
+lint = { depends-on = ["lint-ruff", "lint-mypy"] }
+pivot = "pivot"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S101", "S105", "S106", "S608"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true

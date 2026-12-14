@@ -1,0 +1,97 @@
+# Pivot-IR Architecture & Canonical Schema (Phase 1)
+
+This document specifies the Phase 1 core storage, provenance, validation, and secret isolation architecture implemented under `pivot_ir/core/` and `pivot_ir/cli/`.
+
+---
+
+## 1. Module Layout & Protocols
+
+`pivot_ir/core/protocols.py` defines four `@runtime_checkable` Python `Protocol` seams:
+
+- **`CaseRepository`** (`pivot_ir/core/sqlite_store.py` → `SQLiteCaseRepository`): Thread-safe SQLite WAL persistence (`check_same_thread=False` guarded by `threading.RLock`, `isolation_level=None` with explicit `BEGIN IMMEDIATE` transactions).
+- **`TimelineStore`** (`pivot_ir/core/duckdb_store.py` → `DuckDBTimelineStore`): Serialized-writer DuckDB analytics store (`threading.RLock` for DDL/DML writes, per-query `cursor()` for reads, hardened `HARDENED_DUCKDB_CONFIG`).
+- **`SecretStore`** (`pivot_ir/core/secrets.py` → `KeyringSecretStore`, `EncryptedVaultSecretStore`, plus `register_secret_backend()`): Credential isolation strictly outside `cases/<case-id>/`.
+- **`ExecutionBackend`** (`pivot_ir/core/protocols.py`): Subprocess wrapper contract (implemented in Phase 3).
+
+---
+
+## 2. Portable Case Directory Layout
+
+```text
+cases/<case-id>/
+├── case.json               # CaseManifest (schema_version, TLP, offline_only, settings, audit_head_seq/hash)
+├── case.db                 # SQLite WAL store (13 tables, PRAGMA trusted_schema=OFF, foreign_keys=ON)
+├── analytics.duckdb        # DuckDB timeline store (events, event_entities, artifact_skew, effective_events view)
+├── artifacts/              # Immutable raw evidence (<sha256[:2]>/<sha256>.bin + .meta.json, mode 0444)
+├── notes/                  # Analyst/agent Markdown notes
+└── reports/                # Exported IR reports
+```
+
+All persisted timestamps use `format_utc_iso()` (`YYYY-MM-DDTHH:MM:SS.ffffffZ`).
+
+---
+
+## 3. Collision-Free Hashing & IOC Canonicalization (`canonicalize.py`)
+
+Structured hashes use `sha256_tuple(domain_tag, *parts)`, serializing `[domain_tag, *parts]` as compact UTF-8 JSON (`separators=(",", ":")`, `ensure_ascii=False`) before SHA-256:
+
+| Domain Tag | Helper | Inputs |
+|---|---|---|
+| `"entity_case"` | `entity_case_id` | `(case_id, kind, canonical_value)` |
+| `"entity_global"` | `global_entity_key` | `(kind, canonical_value)` |
+| `"event"` | `event_id` | `(case_id, artifact_sha256, source_type, str(raw_offset))` |
+| `"audit_genesis"` | `audit_genesis_hash` | `(case_id, case_created_at_iso)` |
+| `"audit_entry"` | `audit_entry_hash` | `(prev_hash, str(seq), case_id, timestamp_utc_iso, actor_id, action_type, tool_name or "", risk_tier or "", policy_decision or "", payload_json)` |
+
+`canonicalize(kind, raw_value)` preserves trimmed `display_value`, applies `refang()` only to network/email kinds (`ipv4`, `ipv6`, `domain`, `url`, `email`), rejects leading-zero octal IPv4 octets, unwraps IPv4-mapped IPv6 to `ipv4`, normalizes IDNA UTS-46 domains to Punycode lowercase, preserves exact case in `url` `userinfo`/`path`/`query`/`fragment` and `unix_path`, preserves UNC `\\` prefixes on `win_path`, expands Windows registry hives (`HKLM` → `hkey_local_machine`, etc.), and validates `md5`/`sha1`/`sha256`/`cve`/`mitre_attack`.
+
+---
+
+## 4. SQLite (`case.db`) Schema (v1)
+
+`SQLiteCaseRepository` sets `PRAGMA trusted_schema = OFF`, `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, `PRAGMA synchronous = FULL`, and `PRAGMA busy_timeout = 5000`. Forward migrations track `PRAGMA user_version` (`CURRENT_SQLITE_SCHEMA_VERSION = 1`) and reject future versions with `SchemaMigrationError`.
+
+| Table | Primary Key | Key Constraints & Invariants |
+|---|---|---|
+| `cases` | `id` | `tlp_level IN ('RED','AMBER+STRICT','AMBER','GREEN','CLEAR')`; `settings_json` stores Phase 3 per-case policy overrides |
+| `artifacts` | `id` | `UNIQUE(case_id, sha256)`; `ingest_status IN ('pending','normalized','failed')`; `stored_relpath` strictly confined under `artifacts/` |
+| `entities` | `id` | `UNIQUE(case_id, kind, canonical_value)`; `idx_entities_global_key`; partial `UNIQUE` on `(case_id, alias_token) WHERE alias_token IS NOT NULL`; `upsert_entity` merges `MIN(first_seen)` and `MAX(last_seen)` |
+| `edges` | `id` | `CHECK (supporting_event_id IS NOT NULL OR supporting_artifact_id IS NOT NULL)`; `confidence BETWEEN 0.0 AND 1.0`; `idx_edges_supporting_artifact` |
+| `findings` | `id` | `status IN ('open','confirmed','refuted','citation_broken')`; `confirm_finding()` requires ≥1 store-verified citation (`CitationIntegrityError` otherwise) |
+| `finding_citations` | `(finding_id, target_type, target_id)` | `target_type IN ('event','artifact')` |
+| `finding_entities` | `(finding_id, entity_id)` | Links findings to case entities |
+| `notes_reports` | `id` | `kind IN ('note','report')`; `relpath` strictly confined under `notes/` or `reports/` |
+| `agent_runs` | `id` | Reproducibility metadata (`pack_hash`, `model_id`, `temperature`, `seed`, `input_artifact_hashes_json`) |
+| `pipeline_runs` | `id` | Deterministic pipeline run trace (`pipeline_sha256`, `params_json`, `steps_summary_json`) |
+| `proposals` | `id` | `kind IN ('sql_hunt','yaml_pipeline','cli_wrapper','mapping_normalizer')` (`python_bridge` blocked in v0.1); `status IN ('staged','validated','validation_failed','promoted','rejected')` |
+| `approvals` | `id` | `CHECK ((agent_run_id IS NOT NULL) + (pipeline_run_id IS NOT NULL) <= 1)`; `status IN ('pending','approved','edited','denied','expired')` |
+| `audit_log` | `seq` | Protected by `audit_log_no_update` and `audit_log_no_delete` `BEFORE` triggers (`RAISE(ABORT, ...)`) |
+
+---
+
+## 5. DuckDB (`analytics.duckdb`) Schema (v1)
+
+Opened strictly with `HARDENED_DUCKDB_CONFIG`:
+`enable_external_access=False`, `autoinstall_known_extensions=False`, `autoload_known_extensions=False`, `allow_persistent_secrets=False`.
+
+- **`schema_meta`:** `(schema_version INTEGER PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL)`
+- **`events`:** `(event_id VARCHAR PRIMARY KEY, case_id, timestamp_utc TIMESTAMPTZ, timestamp_raw, tz_assumed, source_type, event_category, action, summary, severity, host, user_name, process_name, src_ip, dst_ip, artifact_id, raw_offset, normalized_json JSON, raw_preview)`
+- **`artifact_skew`:** `(artifact_id VARCHAR PRIMARY KEY, clock_skew_ms BIGINT NOT NULL DEFAULT 0)`
+- **`event_entities`:** `(event_id, entity_id, artifact_id, role, PRIMARY KEY (event_id, entity_id, role))`
+- **`effective_events` view:** Computes `e.timestamp_utc + (COALESCE(s.clock_skew_ms, 0) * INTERVAL '1 millisecond') AS effective_timestamp_utc` non-destructively.
+
+---
+
+## 6. Fail-Closed Case Validation (`CaseValidator`)
+
+`CaseManager.open_case()` unconditionally runs `CaseValidator.validate()` in 4 stages:
+1. **Filesystem & Manifest Sweep:** Uses `os.lstat` / `os.walk(..., followlinks=False)` to reject symlinks, FIFOs, sockets, and device nodes without blocking on `open()`, verifies required files/dirs, warns on untrusted customization directories (`rules/`, `skills/`, `agents/`, `pipelines/`, `wrappers/`, `hunts/`), and validates `case.json`.
+2. **SQLite Audit & Split-Brain Check:** Opens `case.db` with `PRAGMA trusted_schema = OFF`, runs `PRAGMA integrity_check`, verifies `sqlite_master` contains zero views, zero virtual tables, and exactly the canonical `audit_log_no_update` / `audit_log_no_delete` triggers (`RAISE(ABORT`), cross-checks `cases` against `case.json`, verifies confined `stored_relpath`/`relpath` values, and only then resets `proposals.status = 'validated'` to `'staged'`.
+3. **DuckDB Audit:** Opens `analytics.duckdb` with `HARDENED_DUCKDB_CONFIG`, verifies `events`, `event_entities`, `artifact_skew`, and `schema_meta` are `BASE TABLE`s with no unexpected objects and zero user-defined macros in `duckdb_functions()`, then refreshes `effective_events`.
+4. **Audit Chain Verification:** Runs `AuditLogger.verify_chain()` from genesis (`seq = 0`) through `case.json` `(audit_head_seq, audit_head_hash)`.
+
+---
+
+## Change Log
+
+- **Phase 1 (2026-12-12 — Validated):** Initialized repository foundation, canonical Pydantic v2 models, `sha256_tuple` & `canonicalize.py`, dual-store SQLite/DuckDB persistence (`v1`), `ArtifactManager`, `AuditLogger`, 4-stage `CaseValidator`, `KeyringSecretStore` & Argon2id/AES-256-GCM `EncryptedVaultSecretStore`, `CaseManager`, and Typer CLI (`init`, `case`, `secret`, `audit`). Verified with `pixi run test` (`34 passed`), PEP 621 clean `uv` venv (`34 passed`), `pixi run lint` (`ruff` 0 errors, `mypy --strict` 0 errors across 16 source files), 10 hostile trap probes, and 8 CLI manual checks.
