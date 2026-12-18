@@ -34,6 +34,8 @@ dependencies = [
     "argon2-cffi>=23.1",
     "idna>=3.7",
     "pyyaml>=6.0",
+    "evtx>=0.8.1",
+    "defusedxml>=0.7.1",
 ]
 
 [project.optional-dependencies]
@@ -111,3 +113,7 @@ plugins = ["pydantic.mypy"]
 init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+module = ["evtx", "evtx.*", "defusedxml", "defusedxml.*"]
+ignore_missing_imports = true

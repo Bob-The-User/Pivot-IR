@@ -49,3 +49,19 @@ class SchemaMigrationError(PivotIRError):
 
 class CaseNotFoundError(PivotIRError):
     """Raised when a requested case ID or directory cannot be located."""
+
+
+class IngestionError(PivotIRError):
+    """Raised when artifact detection, parsing, or normalization fails."""
+
+
+class ArchiveBombError(IngestionError):
+    """Raised when a compressed input exceeds size, ratio, or nesting depth limits."""
+
+
+class SQLSandboxError(PivotIRError):
+    """Raised when an untrusted SQL hunt fails AST allowlisting or safe execution."""
+
+
+class QueryTimeoutError(SQLSandboxError):
+    """Raised when a sandboxed DuckDB query exceeds its execution timeout."""

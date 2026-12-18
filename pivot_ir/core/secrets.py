@@ -12,12 +12,13 @@ import sys
 import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 import keyring
 import keyring.backends.fail
 import keyring.backends.null
 import keyring.errors
+from argon2.exceptions import HashingError
 from argon2.low_level import ARGON2_VERSION, Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -282,31 +283,78 @@ class EncryptedVaultSecretStore:
         self._verify_existing_vault_perms()
 
         try:
-            envelope: dict[str, Any] = json.loads(self._vault_path.read_text(encoding="utf-8"))
+            envelope = json.loads(self._vault_path.read_text(encoding="utf-8"))
+            if not isinstance(envelope, dict):
+                raise VaultDecryptionError("Malformed vault envelope: expected JSON object.")
+            if type(envelope.get("version")) is not int or envelope.get("version") != 1:
+                raise VaultDecryptionError(
+                    f"Unsupported vault version: {envelope.get('version')!r}"
+                )
+            if envelope.get("kdf") != "argon2id":
+                raise VaultDecryptionError(f"Unsupported vault KDF: {envelope.get('kdf')!r}")
+            kdf_params = envelope.get("kdf_params")
+            if not isinstance(kdf_params, dict):
+                raise VaultDecryptionError(
+                    "Malformed vault envelope: kdf_params must be an object."
+                )
+
             salt = base64.b64decode(str(envelope["salt_b64"]), validate=True)
             nonce = base64.b64decode(str(envelope["nonce_b64"]), validate=True)
             ciphertext = base64.b64decode(str(envelope["ciphertext_b64"]), validate=True)
-            kdf_params = envelope.get("kdf_params", {})
-            time_cost = int(kdf_params.get("time_cost", _ARGON2_TIME_COST))
-            memory_cost = int(kdf_params.get("memory_cost", _ARGON2_MEMORY_COST))
-            parallelism = int(kdf_params.get("parallelism", _ARGON2_PARALLELISM))
-            hash_len = int(kdf_params.get("hash_len", _ARGON2_HASH_LEN))
+
+            raw_time = kdf_params.get("time_cost", _ARGON2_TIME_COST)
+            raw_mem = kdf_params.get("memory_cost", _ARGON2_MEMORY_COST)
+            raw_par = kdf_params.get("parallelism", _ARGON2_PARALLELISM)
+            raw_hlen = kdf_params.get("hash_len", _ARGON2_HASH_LEN)
+            if (
+                type(raw_time) is not int
+                or type(raw_mem) is not int
+                or type(raw_par) is not int
+                or type(raw_hlen) is not int
+            ):
+                raise VaultDecryptionError("Malformed vault kdf_params types.")
+
+            time_cost = raw_time
+            memory_cost = raw_mem
+            parallelism = raw_par
+            hash_len = raw_hlen
+
+            if not (16 <= len(salt) <= 64):
+                raise VaultDecryptionError(f"Invalid vault salt length: {len(salt)}.")
+            if len(nonce) != 12:
+                raise VaultDecryptionError(f"Invalid vault nonce length: {len(nonce)}.")
+            if hash_len != 32:
+                raise VaultDecryptionError(f"Invalid vault hash_len: {hash_len}.")
+            if not (1 <= time_cost <= 20):
+                raise VaultDecryptionError(f"Vault time_cost out of bounds: {time_cost}.")
+            if not (8192 <= memory_cost <= 1_048_576):
+                raise VaultDecryptionError(f"Vault memory_cost out of bounds: {memory_cost}.")
+            if not (1 <= parallelism <= 16):
+                raise VaultDecryptionError(f"Vault parallelism out of bounds: {parallelism}.")
+        except VaultDecryptionError:
+            raise
         except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
             raise VaultDecryptionError(f"Malformed vault envelope: {exc}") from exc
 
         passphrase = self._get_passphrase(confirm=False)
-        key = self._derive_key(
-            passphrase,
-            salt,
-            time_cost=time_cost,
-            memory_cost=memory_cost,
-            parallelism=parallelism,
-            hash_len=hash_len,
-        )
         try:
+            key = self._derive_key(
+                passphrase,
+                salt,
+                time_cost=time_cost,
+                memory_cost=memory_cost,
+                parallelism=parallelism,
+                hash_len=hash_len,
+            )
             plaintext = AESGCM(key).decrypt(nonce, ciphertext, _VAULT_AAD)
             data = json.loads(plaintext.decode("utf-8"))
-        except (InvalidTag, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (
+            HashingError,
+            InvalidTag,
+            ValueError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ) as exc:
             raise VaultDecryptionError(
                 "Failed to decrypt vault (wrong passphrase or tampered data)."
             ) from exc

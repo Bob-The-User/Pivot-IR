@@ -137,3 +137,56 @@ def test_register_custom_secret_backend(tmp_path: Path, tmp_config: GlobalConfig
     custom_vault = EncryptedVaultSecretStore(tmp_path / "custom.enc")
     register_secret_backend("custom_test", lambda _cfg: custom_vault)
     assert custom_vault.backend_name == "vault"
+
+
+def test_vault_rejects_malicious_kdf_bounds_and_version(
+    tmp_config: GlobalConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify FIND-P1-06 rejects extreme Argon2id params, bad nonce length, and bad version."""
+    vault_path = tmp_config.resolved_vault_path()
+    fd1 = make_pipe_fd(b"vault-pass\n")
+    monkeypatch.setenv("PIVOT_VAULT_PASSPHRASE_FD", str(fd1))
+    try:
+        store = EncryptedVaultSecretStore(vault_path)
+        store.set_secret("K", "val")
+    finally:
+        os.close(fd1)
+
+    base_env = json.loads(vault_path.read_text(encoding="utf-8"))
+
+    # Excessive memory_cost must raise VaultDecryptionError without allocating 999GB
+    bad_mem = dict(base_env)
+    bad_mem["kdf_params"] = {**base_env["kdf_params"], "memory_cost": 999_999_999}
+    vault_path.write_text(json.dumps(bad_mem), encoding="utf-8")
+    fd2 = make_pipe_fd(b"vault-pass\n")
+    monkeypatch.setenv("PIVOT_VAULT_PASSPHRASE_FD", str(fd2))
+    try:
+        with pytest.raises(VaultDecryptionError, match="memory_cost"):
+            EncryptedVaultSecretStore(vault_path).get_secret("K")
+    finally:
+        os.close(fd2)
+
+    # Short nonce (len=8)
+    bad_nonce = dict(base_env)
+    bad_nonce["nonce_b64"] = base64.b64encode(b"12345678").decode("ascii")
+    vault_path.write_text(json.dumps(bad_nonce), encoding="utf-8")
+    fd3 = make_pipe_fd(b"vault-pass\n")
+    monkeypatch.setenv("PIVOT_VAULT_PASSPHRASE_FD", str(fd3))
+    try:
+        with pytest.raises(VaultDecryptionError, match="nonce"):
+            EncryptedVaultSecretStore(vault_path).get_secret("K")
+    finally:
+        os.close(fd3)
+
+    # Unsupported version=2
+    bad_ver = dict(base_env)
+    bad_ver["version"] = 2
+    vault_path.write_text(json.dumps(bad_ver), encoding="utf-8")
+    fd4 = make_pipe_fd(b"vault-pass\n")
+    monkeypatch.setenv("PIVOT_VAULT_PASSPHRASE_FD", str(fd4))
+    try:
+        with pytest.raises(VaultDecryptionError, match="version"):
+            EncryptedVaultSecretStore(vault_path).get_secret("K")
+    finally:
+        os.close(fd4)

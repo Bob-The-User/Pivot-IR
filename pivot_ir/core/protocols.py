@@ -29,6 +29,7 @@ from pivot_ir.core.models import (
     Proposal,
     ProposalStatus,
     RunStatus,
+    SQLQueryResult,
 )
 
 
@@ -54,6 +55,10 @@ class CaseRepository(Protocol):
 
     def get_artifact(self, artifact_id: str) -> Artifact | None:
         """Fetch an artifact by ID."""
+        ...
+
+    def get_artifact_by_sha256(self, case_id: str, sha256: str) -> Artifact | None:
+        """Fetch an artifact in `case_id` by its SHA-256 hex digest."""
         ...
 
     def list_artifacts(self, case_id: str) -> list[Artifact]:
@@ -98,6 +103,19 @@ class CaseRepository(Protocol):
         edges: Sequence[Edge],
     ) -> list[Edge]:
         """Atomically replace all edges supported by `artifact_id`."""
+        ...
+
+    def commit_artifact_normalization(
+        self,
+        case_id: str,
+        artifact_id: str,
+        entities: Sequence[Entity],
+        edges: Sequence[Edge],
+        *,
+        normalizer_version: str,
+        metadata_patch: dict[str, Any] | None = None,
+    ) -> Artifact:
+        """Atomically upsert entities, replace artifact edges, and mark artifact normalized."""
         ...
 
     def list_edges(self, case_id: str, *, entity_id: str | None = None) -> list[Edge]:
@@ -272,6 +290,18 @@ class TimelineStore(Protocol):
 
     def count_events(self, case_id: str, *, artifact_id: str | None = None) -> int:
         """Count stored events in a case or for a specific artifact."""
+        ...
+
+    def execute_sandboxed_query(
+        self,
+        sql: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        timeout_seconds: float = 15.0,
+        max_rows: int = 1000,
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> SQLQueryResult:
+        """Execute a validated read-only SQL hunt under timeout and output caps."""
         ...
 
     def close(self) -> None:

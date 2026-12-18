@@ -2,7 +2,7 @@
 
 **Pivot-IR** is a local-first Digital Forensics & Incident Response (DFIR) and Threat Hunting workbench designed around deterministic ingestion, cryptographic provenance, portable case bundles, and fail-closed security boundaries.
 
-> **Current Milestone:** Phase 1 — Repository Foundation, Canonical Schema & Portable Case Backbone.
+> **Current Milestone:** Phase 2 — Deterministic Ingestion, Normalizers & AST-Sandboxed SQL Hunting.
 
 ## Core Design Principles
 
@@ -45,17 +45,25 @@ pixi run pivot case validate <case-id>
 # Verify the append-only audit hash chain
 pixi run pivot audit verify <case-id>
 
+# Ingest evidence, adjust clock skew, query via SQL sandbox, and list IOCs
+pixi run pivot ingest <case-id> /path/to/Security.evtx
+pixi run pivot skew <case-id> <artifact-id> -- -5000
+pixi run pivot query <case-id> "SELECT effective_timestamp_utc, action, host FROM effective_events LIMIT 20"
+pixi run pivot entities <case-id> --defang
+
 # Store and list isolated credentials (interactive TTY or --value-fd)
 pixi run pivot secret set VIRUSTOTAL_API_KEY --vault-only
 pixi run pivot secret list --vault-only
 ```
 
-See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md) for full CLI flags, environment variables, and headless file-descriptor usage.
+See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md) and [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md) for full CLI flags, environment variables, and hunt syntax.
 
 ## Documentation
 
-- **User Guide:** [docs/user/quickstart-and-secrets.md](docs/user/quickstart-and-secrets.md)
+- **User Guide (Setup & Secrets):** [docs/user/quickstart-and-secrets.md](docs/user/quickstart-and-secrets.md)
+- **User Guide (Ingestion & SQL Hunting):** [docs/user/ingestion-and-hunting.md](docs/user/ingestion-and-hunting.md)
 - **Developer Architecture & Schema:** [docs/dev/architecture-and-schema.md](docs/dev/architecture-and-schema.md)
+- **Developer Guide (Writing Normalizers):** [docs/dev/writing-normalizers.md](docs/dev/writing-normalizers.md)
 - **Contributing & Quality Gates:** [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License

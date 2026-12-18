@@ -13,9 +13,12 @@ from pivot_ir.core.config import ensure_private_dir, load_global_config
 from pivot_ir.core.errors import PivotIRError, SecretStoreError
 from pivot_ir.core.models import (
     Approval,
+    Case,
+    CaseManifest,
     Edge,
     Finding,
     RiskTier,
+    SQLHuntParamSpec,
     TLPLevel,
     format_utc_iso,
     new_case_id,
@@ -111,3 +114,24 @@ def test_load_global_config_and_private_dir(
     os.chmod(insecure_dir, 0o755)  # noqa: S103 - intentional insecure mode test
     with pytest.raises(SecretStoreError):
         ensure_private_dir(insecure_dir)
+
+
+def test_case_id_and_hunt_param_validators() -> None:
+    """Verify FIND-P1-04 strict case_id regex and SQLHuntParamSpec name validation."""
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    for bad_id in ("../../evil", "CASE_1", "-leading", "has space", ""):
+        with pytest.raises(ValidationError):
+            Case(id=bad_id, name="Evil")
+        with pytest.raises(ValidationError):
+            CaseManifest(
+                case_id=bad_id,
+                name="Evil",
+                audit_head_hash="a" * 64,
+                created_at=now,
+                updated_at=now,
+            )
+
+    assert Case(id="case_ok-1", name="Valid").id == "case_ok-1"
+    with pytest.raises(ValidationError):
+        SQLHuntParamSpec(name="bad-param")
+    assert SQLHuntParamSpec(name="action_1").name == "action_1"

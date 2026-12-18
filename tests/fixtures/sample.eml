@@ -1,0 +1,21 @@
+Date: Thu, 15 Jan 2026 14:00:00 -0500
+From: Attacker <phish@evil.example>
+To: Victim <alice@corp.example>
+Subject: Urgent Invoice
+Message-ID: <msg-001@evil.example>
+Authentication-Results: mx.corp.example; spf=fail
+Received: from mail.evil.example (198.51.100.200) by mx.corp.example; Thu, 15 Jan 2026 14:00:00 -0500
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="bnd123"
+
+--bnd123
+Content-Type: text/html; charset="utf-8"
+
+<html><body><script>alert(1)</script><p>Click <a href="https://evil.example/login">here</a></p></body></html>
+--bnd123
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="invoice.pdf.exe"
+Content-Transfer-Encoding: base64
+
+TVqQAAMAAAA=
+--bnd123--

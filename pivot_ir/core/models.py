@@ -8,12 +8,25 @@ import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]+")
-_CASE_ID_RE = re.compile(r"^[a-z0-9_-]+$")
+CASE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
+_HUNT_PARAM_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+
+
+def validate_case_id(value: str) -> str:
+    """Validate a portable case identifier against strict filesystem-safe rules."""
+    if not CASE_ID_RE.fullmatch(value):
+        raise ValueError(
+            f"Invalid case_id {value!r}; expected lowercase [a-z0-9][a-z0-9_-]{{0,127}}."
+        )
+    return value
+
+
+CaseId = Annotated[str, AfterValidator(validate_case_id)]
 
 
 def utc_now() -> datetime:
@@ -61,7 +74,7 @@ def new_case_id(name: str) -> str:
         slug = "case"
     slug = slug[:40].strip("-") or "case"
     case_id = f"case_{slug}_{secrets.token_hex(4)}"
-    if not _CASE_ID_RE.fullmatch(case_id):
+    if not CASE_ID_RE.fullmatch(case_id):
         raise ValueError(f"Generated invalid case_id: {case_id!r}")
     return case_id
 
@@ -236,7 +249,7 @@ class SealedArtifact(StrictModel):
 class Case(StrictModel):
     """Canonical case metadata record stored in SQLite `cases`."""
 
-    id: str
+    id: CaseId
     name: str
     description: str = ""
     tlp_level: TLPLevel = TLPLevel.AMBER
@@ -251,7 +264,7 @@ class Case(StrictModel):
 class CaseManifest(StrictModel):
     """Portable `case.json` manifest anchoring schema version and audit chain head."""
 
-    case_id: str
+    case_id: CaseId
     name: str
     description: str = ""
     schema_version: int = 1
@@ -534,3 +547,82 @@ class AuditVerificationResult(StrictModel):
     head_seq: int
     head_hash: str
     verified_at: UtcDateTime = Field(default_factory=utc_now)
+
+
+class SQLQueryResult(StrictModel):
+    """Bounded result returned by sandboxed DuckDB query execution."""
+
+    sql: str
+    columns: list[str]
+    rows: list[list[Any]]
+    row_count: int = Field(ge=0)
+    truncated: bool = False
+    truncated_reason: Literal["max_rows", "max_bytes"] | None = None
+    duration_ms: int = Field(default=0, ge=0)
+
+
+def _validate_hunt_param_name(value: str) -> str:
+    if not _HUNT_PARAM_NAME_RE.fullmatch(value):
+        raise ValueError(
+            f"Invalid hunt parameter name {value!r}; expected ^[a-zA-Z_][a-zA-Z0-9_]*$."
+        )
+    return value
+
+
+class SQLHuntParamSpec(StrictModel):
+    """Parameter specification for a parameterized `.sql` or `.yaml` hunt."""
+
+    name: Annotated[str, AfterValidator(_validate_hunt_param_name)]
+    type: Literal["string", "int", "float", "bool", "timestamp"] = "string"
+    required: bool = True
+    default: Any = None
+    description: str = ""
+
+
+class SQLHuntDefinition(StrictModel):
+    """Loaded definition of a parameterized DuckDB SQL hunt."""
+
+    name: str
+    description: str = ""
+    version: str = "1.0"
+    params: list[SQLHuntParamSpec] = Field(default_factory=list)
+    sql: str
+    default_limit: int = Field(default=1000, ge=1)
+    timeout_seconds: float = Field(default=15.0, gt=0)
+
+
+class IngestResult(StrictModel):
+    """Structured result of deterministic artifact ingestion or reindexing."""
+
+    case_id: str
+    artifact: Artifact
+    normalizer_name: str
+    normalizer_version: str
+    events_inserted: int = Field(ge=0)
+    entities_extracted: int = Field(ge=0)
+    edges_created: int = Field(ge=0)
+    deduplicated: bool = False
+    broken_finding_ids: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReindexResult(StrictModel):
+    """Aggregated result of `IngestionService.reindex()`."""
+
+    case_id: str
+    artifacts_processed: int = Field(ge=0)
+    artifacts_failed: int = Field(ge=0)
+    events_inserted: int = Field(ge=0)
+    entities_extracted: int = Field(ge=0)
+    edges_created: int = Field(ge=0)
+    broken_finding_ids: list[str] = Field(default_factory=list)
+    results: list[IngestResult] = Field(default_factory=list)
+
+
+class SkewUpdateResult(StrictModel):
+    """Result of non-destructive artifact clock-skew adjustment."""
+
+    case_id: str
+    artifact_id: str
+    old_clock_skew_ms: int
+    new_clock_skew_ms: int

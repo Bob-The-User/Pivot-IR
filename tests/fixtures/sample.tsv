@@ -1,0 +1,2 @@
+timestamp	host	user	action	summary
+2026-01-15T12:10:00Z	app-01	svc_acct	file_write	Wrote /tmp/payload.bin

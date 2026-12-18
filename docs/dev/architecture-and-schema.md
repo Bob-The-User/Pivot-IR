@@ -1,6 +1,6 @@
-# Pivot-IR Architecture & Canonical Schema (Phase 1)
+# Pivot-IR Architecture & Canonical Schema (Phase 1–2)
 
-This document specifies the Phase 1 core storage, provenance, validation, and secret isolation architecture implemented under `pivot_ir/core/` and `pivot_ir/cli/`.
+This document specifies the core storage, provenance, validation, secret isolation, deterministic ingestion, and AST-sandboxed DuckDB SQL hunting architecture implemented under `pivot_ir/core/`, `pivot_ir/ingest/`, and `pivot_ir/cli/`.
 
 ---
 
@@ -72,7 +72,7 @@ Structured hashes use `sha256_tuple(domain_tag, *parts)`, serializing `[domain_t
 ## 5. DuckDB (`analytics.duckdb`) Schema (v1)
 
 Opened strictly with `HARDENED_DUCKDB_CONFIG`:
-`enable_external_access=False`, `autoinstall_known_extensions=False`, `autoload_known_extensions=False`, `allow_persistent_secrets=False`.
+`enable_external_access=False`, `autoinstall_known_extensions=False`, `autoload_known_extensions=False`, `allow_persistent_secrets=False`, `memory_limit='512MB'`.
 
 - **`schema_meta`:** `(schema_version INTEGER PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL)`
 - **`events`:** `(event_id VARCHAR PRIMARY KEY, case_id, timestamp_utc TIMESTAMPTZ, timestamp_raw, tz_assumed, source_type, event_category, action, summary, severity, host, user_name, process_name, src_ip, dst_ip, artifact_id, raw_offset, normalized_json JSON, raw_preview)`
@@ -92,6 +92,16 @@ Opened strictly with `HARDENED_DUCKDB_CONFIG`:
 
 ---
 
+## 7. Deterministic Ingestion & Two-Layer SQL Sandbox (Phase 2)
+
+- **Ingestion Backbone (`pivot_ir/ingest/`):** `open_safe_binary_stream()` enforces streaming chunk decompression (`max_depth=3`, `max_ratio=100.0`, `max_bytes`), `iter_bounded_lines()` caps single lines at `1 MiB` (`truncated_record=True`), and `parse_forensic_timestamp()` resolves naive vs. offset timestamps deterministically without calling `datetime.now()`.
+- **Built-In & Declarative Normalizers:** `NormalizerRegistry` scores `evtx`, `cloudtrail`, `syslog`, `jsonl`, `csv`, and `text_eml`; `DeclarativeMappingNormalizer` loads `os.lstat`-guarded YAML mappings (`MappingNormalizerSpec`) with safe dot-path traversal.
+- **Entity Graph & Crash-Safe 7-Step `IngestionService`:** `IOCExtractor` extracts bounded, ReDoS-safe observables and deterministic `Edge`s (`supporting_artifact_id` always populated). `IngestionService` executes atomic DuckDB timeline replacement followed by single-transaction SQLite `commit_artifact_normalization()`, post-ingest `verify_finding_citations()`, and `audit_log` + `case.json` head updates.
+- **Two-Layer DuckDB SQL Hunt Sandbox (`pivot_ir/core/sql_sandbox.py`):** Layer 1 (`validate_hunt_sql`) parses single `SELECT` / set-operation statements via `sqlglot`, enforces lexically scoped ancestor CTE resolution and `ALLOWED_HUNT_TABLES`, and blocks dangerous DuckDB functions; Layer 2 (`DuckDBTimelineStore.execute_sandboxed_query`) executes on a dedicated cursor with `cursor.interrupt()` timeout, JSON cell normalization, and `max_rows`/`max_bytes` truncation.
+
+---
+
 ## Change Log
 
 - **Phase 1 (2026-12-12 — Validated):** Initialized repository foundation, canonical Pydantic v2 models, `sha256_tuple` & `canonicalize.py`, dual-store SQLite/DuckDB persistence (`v1`), `ArtifactManager`, `AuditLogger`, 4-stage `CaseValidator`, `KeyringSecretStore` & Argon2id/AES-256-GCM `EncryptedVaultSecretStore`, `CaseManager`, and Typer CLI (`init`, `case`, `secret`, `audit`). Verified with `pixi run test` (`34 passed`), PEP 621 clean `uv` venv (`34 passed`), `pixi run lint` (`ruff` 0 errors, `mypy --strict` 0 errors across 16 source files), 10 hostile trap probes, and 8 CLI manual checks.
+- **Phase 2 (2026-12-17 — Validated):** Resolved Phase 1 carryover hardening (`FIND-P1-01`, `02`, `04`, `05`, `06`), implemented two-layer DuckDB SQL sandbox & parameterized hunt runner (`sql_sandbox.py`), streaming gzip-bomb/line/XXE/ReDoS parser defenses, YAML mapping normalizer, 6 deterministic normalizers (`evtx`, `jsonl`, `csv_tsv`, `syslog_cef`, `cloudtrail`, `text_eml`), `IOCExtractor`, 7-step crash-safe `IngestionService`, CLI commands (`ingest`, `reindex`, `skew`, `query`, `entities` with terminal control-sequence sanitization), and Phase 2 user/dev docs. Verified with `pixi run test` (`80 passed`), isolated PEP 621 `uv` venv (`80 passed`, 0 GPL/AGPL deps across 42 distributions), `pixi run lint` (`ruff` 0 errors, `mypy --strict` 0 errors across 30 source files), 10/10 hostile trap probes, and 8/8 CLI manual checks.

@@ -1,0 +1,3 @@
+<134>1 2026-01-15T13:00:00Z bastion-01 sshd 1234 ID42 Accepted publickey for alice from 198.51.100.24
+Jan 15 13:01:00 bastion-01 sudo[555]: alice : TTY=pts/0 ; COMMAND=/bin/cat /etc/shadow
+Jan 15 13:02:00 siem-01 CEF:0|Acme\|Sec|FW|1.0|100|Blocked\|Conn|7|src=198.51.100.77 dst=10.1.2.3 suser=eve act=drop msg=Blocked\=rule\\1 rt=2026-01-15T13:02:00Z

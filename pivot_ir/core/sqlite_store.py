@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from collections.abc import Iterator, Sequence
@@ -54,6 +55,52 @@ CURRENT_SQLITE_SCHEMA_VERSION: Final[int] = 1
 CANONICAL_AUDIT_TRIGGERS: Final[frozenset[str]] = frozenset(
     {"audit_log_no_update", "audit_log_no_delete"}
 )
+CANONICAL_SQLITE_TABLES: Final[frozenset[str]] = frozenset(
+    {
+        "cases",
+        "artifacts",
+        "entities",
+        "edges",
+        "findings",
+        "finding_citations",
+        "finding_entities",
+        "notes_reports",
+        "agent_runs",
+        "pipeline_runs",
+        "proposals",
+        "approvals",
+        "audit_log",
+    }
+)
+
+_LINE_COMMENT_RE: Final[re.Pattern[str]] = re.compile(r"--[^\n]*")
+_BLOCK_COMMENT_RE: Final[re.Pattern[str]] = re.compile(r"/\*.*?\*/", re.DOTALL)
+_WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+_TRIGGER_DDL_PATTERNS: Final[dict[str, re.Pattern[str]]] = {
+    "audit_log_no_update": re.compile(
+        r"^CREATE TRIGGER \"?AUDIT_LOG_NO_UPDATE\"? BEFORE UPDATE ON \"?AUDIT_LOG\"? "
+        r"(?:FOR EACH ROW )?BEGIN SELECT RAISE\s*\(\s*ABORT\s*,\s*'[^']*'\s*\)\s*; END$"
+    ),
+    "audit_log_no_delete": re.compile(
+        r"^CREATE TRIGGER \"?AUDIT_LOG_NO_DELETE\"? BEFORE DELETE ON \"?AUDIT_LOG\"? "
+        r"(?:FOR EACH ROW )?BEGIN SELECT RAISE\s*\(\s*ABORT\s*,\s*'[^']*'\s*\)\s*; END$"
+    ),
+}
+
+
+def verify_audit_trigger_ddl(name: str, tbl_name: str, sql: str | None) -> bool:
+    """Verify an `audit_log` append-only trigger DDL matches the canonical abort pattern."""
+    if name not in CANONICAL_AUDIT_TRIGGERS or tbl_name != "audit_log" or not sql:
+        return False
+    stripped = _LINE_COMMENT_RE.sub(" ", sql)
+    stripped = _BLOCK_COMMENT_RE.sub(" ", stripped)
+    normalized = _WHITESPACE_RE.sub(" ", stripped).strip().upper()
+    if " WHEN " in normalized:
+        return False
+    pattern = _TRIGGER_DDL_PATTERNS.get(name)
+    if pattern is None:
+        return False
+    return pattern.fullmatch(normalized) is not None
 
 _MIGRATION_V1_STATEMENTS: Final[tuple[str, ...]] = (
     """
@@ -516,6 +563,14 @@ class SQLiteCaseRepository:
             ).fetchone()
         return self._row_to_artifact(row) if row is not None else None
 
+    def get_artifact_by_sha256(self, case_id: str, sha256: str) -> Artifact | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM artifacts WHERE case_id = ? AND sha256 = ?",
+                (case_id, sha256.lower()),
+            ).fetchone()
+        return self._row_to_artifact(row) if row is not None else None
+
     def list_artifacts(self, case_id: str) -> list[Artifact]:
         with self._lock:
             rows = self._conn.execute(
@@ -580,85 +635,88 @@ class SQLiteCaseRepository:
             raise CaseIntegrityError(f"Artifact disappeared during skew update: {artifact_id}")
         return self._row_to_artifact(row)
 
-    def upsert_entity(self, entity: Entity) -> Entity:
-        with self.transaction():
-            existing_row = self._conn.execute(
-                """
-                SELECT * FROM entities
-                WHERE case_id = ? AND kind = ? AND canonical_value = ?
-                """,
-                (entity.case_id, entity.kind, entity.canonical_value),
-            ).fetchone()
-            if existing_row is None:
-                self._conn.execute(
-                    """
-                    INSERT INTO entities (
-                        id, case_id, global_entity_key, kind, canonical_value, display_value,
-                        alias_token, verdict, enrichment_json, external_refs_json,
-                        first_seen, last_seen
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        entity.id,
-                        entity.case_id,
-                        entity.global_entity_key,
-                        entity.kind,
-                        entity.canonical_value,
-                        entity.display_value,
-                        entity.alias_token,
-                        entity.verdict.value,
-                        canonical_json(entity.enrichment),
-                        canonical_json(entity.external_refs),
-                        format_utc_iso(entity.first_seen) if entity.first_seen else None,
-                        format_utc_iso(entity.last_seen) if entity.last_seen else None,
-                    ),
-                )
-                return entity
-
-            existing = self._row_to_entity(existing_row)
-            merged_first = _min_dt(existing.first_seen, entity.first_seen)
-            merged_last = _max_dt(existing.last_seen, entity.last_seen)
-            merged_alias = (
-                entity.alias_token if entity.alias_token is not None else existing.alias_token
-            )
-            merged_enrichment = {**existing.enrichment, **entity.enrichment}
-            merged_refs = {**existing.external_refs, **entity.external_refs}
-            merged_verdict = (
-                entity.verdict
-                if entity.verdict != EntityVerdict.UNKNOWN
-                else existing.verdict
-            )
-
+    def _upsert_entity_in_tx(self, entity: Entity) -> Entity:
+        existing_row = self._conn.execute(
+            """
+            SELECT * FROM entities
+            WHERE case_id = ? AND kind = ? AND canonical_value = ?
+            """,
+            (entity.case_id, entity.kind, entity.canonical_value),
+        ).fetchone()
+        if existing_row is None:
             self._conn.execute(
                 """
-                UPDATE entities
-                SET display_value = ?,
-                    alias_token = ?,
-                    verdict = ?,
-                    enrichment_json = ?,
-                    external_refs_json = ?,
-                    first_seen = ?,
-                    last_seen = ?
-                WHERE id = ?
+                INSERT INTO entities (
+                    id, case_id, global_entity_key, kind, canonical_value, display_value,
+                    alias_token, verdict, enrichment_json, external_refs_json,
+                    first_seen, last_seen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    entity.display_value or existing.display_value,
-                    merged_alias,
-                    merged_verdict.value,
-                    canonical_json(merged_enrichment),
-                    canonical_json(merged_refs),
-                    format_utc_iso(merged_first) if merged_first else None,
-                    format_utc_iso(merged_last) if merged_last else None,
-                    existing.id,
+                    entity.id,
+                    entity.case_id,
+                    entity.global_entity_key,
+                    entity.kind,
+                    entity.canonical_value,
+                    entity.display_value,
+                    entity.alias_token,
+                    entity.verdict.value,
+                    canonical_json(entity.enrichment),
+                    canonical_json(entity.external_refs),
+                    format_utc_iso(entity.first_seen) if entity.first_seen else None,
+                    format_utc_iso(entity.last_seen) if entity.last_seen else None,
                 ),
             )
-            updated = self._conn.execute(
-                "SELECT * FROM entities WHERE id = ?",
-                (existing.id,),
-            ).fetchone()
+            return entity
+
+        existing = self._row_to_entity(existing_row)
+        merged_first = _min_dt(existing.first_seen, entity.first_seen)
+        merged_last = _max_dt(existing.last_seen, entity.last_seen)
+        merged_alias = (
+            existing.alias_token if existing.alias_token is not None else entity.alias_token
+        )
+        merged_enrichment = {**existing.enrichment, **entity.enrichment}
+        merged_refs = {**existing.external_refs, **entity.external_refs}
+        merged_verdict = (
+            entity.verdict
+            if entity.verdict != EntityVerdict.UNKNOWN
+            else existing.verdict
+        )
+
+        self._conn.execute(
+            """
+            UPDATE entities
+            SET display_value = ?,
+                alias_token = ?,
+                verdict = ?,
+                enrichment_json = ?,
+                external_refs_json = ?,
+                first_seen = ?,
+                last_seen = ?
+            WHERE id = ?
+            """,
+            (
+                entity.display_value or existing.display_value,
+                merged_alias,
+                merged_verdict.value,
+                canonical_json(merged_enrichment),
+                canonical_json(merged_refs),
+                format_utc_iso(merged_first) if merged_first else None,
+                format_utc_iso(merged_last) if merged_last else None,
+                existing.id,
+            ),
+        )
+        updated = self._conn.execute(
+            "SELECT * FROM entities WHERE id = ?",
+            (existing.id,),
+        ).fetchone()
         if updated is None:
             raise CaseIntegrityError(f"Entity disappeared during upsert: {existing.id}")
         return self._row_to_entity(updated)
+
+    def upsert_entity(self, entity: Entity) -> Entity:
+        with self.transaction():
+            return self._upsert_entity_in_tx(entity)
 
     def get_entity(self, entity_id: str) -> Entity | None:
         with self._lock:
@@ -710,6 +768,38 @@ class SQLiteCaseRepository:
             )
         return edge
 
+    def _replace_artifact_edges_in_tx(
+        self,
+        case_id: str,
+        artifact_id: str,
+        edges: Sequence[Edge],
+    ) -> list[Edge]:
+        self._conn.execute(
+            "DELETE FROM edges WHERE case_id = ? AND supporting_artifact_id = ?",
+            (case_id, artifact_id),
+        )
+        for edge in edges:
+            self._conn.execute(
+                """
+                INSERT INTO edges (
+                    id, case_id, source_entity_id, relation_type, target_entity_id,
+                    supporting_event_id, supporting_artifact_id, confidence, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    edge.id,
+                    edge.case_id,
+                    edge.source_entity_id,
+                    edge.relation_type,
+                    edge.target_entity_id,
+                    edge.supporting_event_id,
+                    edge.supporting_artifact_id,
+                    edge.confidence,
+                    format_utc_iso(edge.created_at),
+                ),
+            )
+        return list(edges)
+
     def replace_artifact_edges(
         self,
         case_id: str,
@@ -717,31 +807,60 @@ class SQLiteCaseRepository:
         edges: Sequence[Edge],
     ) -> list[Edge]:
         with self.transaction():
-            self._conn.execute(
-                "DELETE FROM edges WHERE case_id = ? AND supporting_artifact_id = ?",
-                (case_id, artifact_id),
-            )
-            for edge in edges:
-                self._conn.execute(
-                    """
-                    INSERT INTO edges (
-                        id, case_id, source_entity_id, relation_type, target_entity_id,
-                        supporting_event_id, supporting_artifact_id, confidence, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        edge.id,
-                        edge.case_id,
-                        edge.source_entity_id,
-                        edge.relation_type,
-                        edge.target_entity_id,
-                        edge.supporting_event_id,
-                        edge.supporting_artifact_id,
-                        edge.confidence,
-                        format_utc_iso(edge.created_at),
-                    ),
+            return self._replace_artifact_edges_in_tx(case_id, artifact_id, edges)
+
+    def commit_artifact_normalization(
+        self,
+        case_id: str,
+        artifact_id: str,
+        entities: Sequence[Entity],
+        edges: Sequence[Edge],
+        *,
+        normalizer_version: str,
+        metadata_patch: dict[str, Any] | None = None,
+    ) -> Artifact:
+        with self.transaction():
+            art_row = self._conn.execute(
+                "SELECT * FROM artifacts WHERE id = ? AND case_id = ?",
+                (artifact_id, case_id),
+            ).fetchone()
+            if art_row is None:
+                raise CaseIntegrityError(
+                    f"Artifact {artifact_id!r} not found in case {case_id!r}."
                 )
-        return list(edges)
+            current = self._row_to_artifact(art_row)
+            merged_meta = dict(current.metadata)
+            merged_meta.pop("ingest_error", None)
+            if metadata_patch:
+                merged_meta.update(metadata_patch)
+
+            for entity in entities:
+                self._upsert_entity_in_tx(entity)
+            self._replace_artifact_edges_in_tx(case_id, artifact_id, edges)
+
+            self._conn.execute(
+                """
+                UPDATE artifacts
+                SET ingest_status = ?, normalizer_version = ?, metadata_json = ?
+                WHERE id = ? AND case_id = ?
+                """,
+                (
+                    IngestStatus.NORMALIZED.value,
+                    normalizer_version,
+                    canonical_json(merged_meta),
+                    artifact_id,
+                    case_id,
+                ),
+            )
+            updated_row = self._conn.execute(
+                "SELECT * FROM artifacts WHERE id = ? AND case_id = ?",
+                (artifact_id, case_id),
+            ).fetchone()
+        if updated_row is None:
+            raise CaseIntegrityError(
+                f"Artifact {artifact_id!r} disappeared during normalization commit."
+            )
+        return self._row_to_artifact(updated_row)
 
     def list_edges(self, case_id: str, *, entity_id: str | None = None) -> list[Edge]:
         with self._lock:

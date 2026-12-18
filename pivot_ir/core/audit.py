@@ -28,7 +28,11 @@ from pivot_ir.core.models import (
     parse_utc_iso,
     utc_now,
 )
-from pivot_ir.core.sqlite_store import CANONICAL_AUDIT_TRIGGERS, SQLiteCaseRepository
+from pivot_ir.core.sqlite_store import (
+    CANONICAL_AUDIT_TRIGGERS,
+    SQLiteCaseRepository,
+    verify_audit_trigger_ddl,
+)
 
 
 def _fsync_dir(dir_path: Path) -> None:
@@ -229,9 +233,10 @@ class AuditLogger:
                     f"expected {sorted(CANONICAL_AUDIT_TRIGGERS)}."
                 )
             for trow in trigger_rows:
-                if str(trow["tbl_name"]) != "audit_log" or "RAISE(ABORT" not in str(
-                    trow["sql"] or ""
-                ).upper():
+                tname = str(trow["name"])
+                ttbl = str(trow["tbl_name"])
+                tsql = str(trow["sql"]) if trow["sql"] is not None else None
+                if not verify_audit_trigger_ddl(tname, ttbl, tsql):
                     raise AuditVerificationError(
                         f"Audit trigger {trow['name']!r} is improperly configured."
                     )

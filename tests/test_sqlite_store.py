@@ -19,11 +19,13 @@ from pivot_ir.core.models import (
     Artifact,
     Case,
     CitationTargetType,
+    Edge,
     Entity,
     Event,
     Finding,
     FindingCitation,
     FindingStatus,
+    IngestStatus,
     NoteReport,
     NoteReportKind,
     Proposal,
@@ -320,5 +322,88 @@ def test_sqlite_relpath_confinement_and_proposal_reset(tmp_path: Path) -> None:
         loaded = repo.get_proposal(prop.id)
         assert loaded is not None
         assert loaded.status == ProposalStatus.STAGED
+    finally:
+        repo.close()
+
+
+def test_alias_preservation_and_commit_artifact_normalization(tmp_path: Path) -> None:
+    """Verify FIND-P1-02 alias preservation and single-tx commit_artifact_normalization."""
+    repo = SQLiteCaseRepository(tmp_path / "norm.db", case_dir=tmp_path)
+    try:
+        repo.create_case(Case(id="case_norm", name="Norm"))
+        e1_id = entity_case_id("case_norm", "ipv4", "198.51.100.1")
+        e2_id = entity_case_id("case_norm", "domain", "evil.example")
+        repo.upsert_entity(
+            Entity(
+                id=e1_id,
+                case_id="case_norm",
+                global_entity_key=global_entity_key("ipv4", "198.51.100.1"),
+                kind="ipv4",
+                canonical_value="198.51.100.1",
+                display_value="198.51.100.1",
+                alias_token="[[PIVOT_ALIAS:IP_0001]]",
+            )
+        )
+        # FIND-P1-02: Incoming non-null alias_token="NEW" must NOT overwrite existing alias_token
+        kept = repo.upsert_entity(
+            Entity(
+                id=e1_id,
+                case_id="case_norm",
+                global_entity_key=global_entity_key("ipv4", "198.51.100.1"),
+                kind="ipv4",
+                canonical_value="198.51.100.1",
+                display_value="198.51.100.1",
+                alias_token="NEW_ALIAS",
+            )
+        )
+        assert kept.alias_token == "[[PIVOT_ALIAS:IP_0001]]"
+
+        art = repo.upsert_artifact(
+            Artifact(
+                id="art_norm1",
+                case_id="case_norm",
+                sha256="b" * 64,
+                original_name="test.jsonl",
+                stored_relpath="artifacts/bb/" + "b" * 64 + ".bin",
+                size_bytes=123,
+                ingest_status=IngestStatus.FAILED,
+                metadata={"ingest_error": "previous failure", "keep": 1},
+            )
+        )
+        fetched = repo.get_artifact_by_sha256("case_norm", "B" * 64)
+        assert fetched is not None
+        assert fetched.id == art.id
+
+        ent2 = Entity(
+            id=e2_id,
+            case_id="case_norm",
+            global_entity_key=global_entity_key("domain", "evil.example"),
+            kind="domain",
+            canonical_value="evil.example",
+            display_value="evil.example",
+        )
+        edge = Edge(
+            id="edg_norm1",
+            case_id="case_norm",
+            source_entity_id=e1_id,
+            relation_type="resolved_to",
+            target_entity_id=e2_id,
+            supporting_artifact_id=art.id,
+        )
+        updated_art = repo.commit_artifact_normalization(
+            "case_norm",
+            art.id,
+            [kept.model_copy(update={"alias_token": "OTHER"}), ent2],
+            [edge],
+            normalizer_version="jsonl:1.0",
+        )
+        assert updated_art.ingest_status == IngestStatus.NORMALIZED
+        assert updated_art.normalizer_version == "jsonl:1.0"
+        assert "ingest_error" not in updated_art.metadata
+        assert updated_art.metadata["keep"] == 1
+        reloaded_e1 = repo.get_entity(e1_id)
+        assert reloaded_e1 is not None
+        assert reloaded_e1.alias_token == "[[PIVOT_ALIAS:IP_0001]]"
+        assert len(repo.list_edges("case_norm")) == 1
     finally:
         repo.close()

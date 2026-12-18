@@ -3,17 +3,34 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from pivot_ir import __version__
+from pivot_ir.core.canonicalize import defang
 from pivot_ir.core.case_manager import CaseManager
 from pivot_ir.core.config import load_global_config
-from pivot_ir.core.errors import PivotIRError
-from pivot_ir.core.models import TLPLevel, format_utc_iso
+from pivot_ir.core.errors import CanonicalizationError, PivotIRError, SQLSandboxError
+from pivot_ir.core.models import EntityKind, TLPLevel, format_utc_iso
 from pivot_ir.core.secrets import get_secret_store, read_secret_value
+from pivot_ir.core.sql_sandbox import parse_sql_hunt_file, run_sql_hunt
+from pivot_ir.ingest.service import IngestionService
+
+_ANSI_OSC_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]"
+)
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _sanitize_terminal_text(value: Any) -> str:
+    """Strip ANSI/OSC escape sequences and C0/C1 control characters from terminal output."""
+    text = "" if value is None else str(value)
+    text = text.replace("\t", " ")
+    text = _ANSI_OSC_RE.sub("", text)
+    return _CTRL_CHARS_RE.sub("", text)
 
 app = typer.Typer(
     name="pivot",
@@ -363,5 +380,325 @@ def audit_verify(
                 f"AUDIT OK: {result.case_id} ({result.entry_count} entries, "
                 f"head_seq={result.head_seq})"
             )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("ingest")
+def ingest_artifact(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    path: Annotated[Path, typer.Argument(help="Path to the evidence file to ingest.")],
+    format_name: Annotated[
+        str | None,
+        typer.Option("--format", help="Explicit normalizer name (e.g., evtx, jsonl, csv)."),
+    ] = None,
+    mapping: Annotated[
+        Path | None,
+        typer.Option("--mapping", help="Path to a declarative YAML mapping normalizer."),
+    ] = None,
+    tz: Annotated[
+        str,
+        typer.Option("--tz", help="Assumed IANA timezone for naive timestamps."),
+    ] = "UTC",
+    skew_ms: Annotated[
+        int,
+        typer.Option("--skew-ms", help="Initial clock-skew offset in milliseconds."),
+    ] = 0,
+    tlp: Annotated[
+        TLPLevel | None,
+        typer.Option("--tlp", help="TLP 2.0 classification override for this artifact."),
+    ] = None,
+    source_tool: Annotated[
+        str,
+        typer.Option("--source-tool", help="Name of the collection tool or sensor."),
+    ] = "",
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Re-ingest even if SHA-256 is already normalized."),
+    ] = False,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Seal, normalize, and index an evidence artifact into a case."""
+    try:
+        mgr = _manager()
+        svc = IngestionService()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            result = svc.ingest_file(
+                handle,
+                path,
+                format_name=format_name,
+                mapping_path=mapping,
+                assumed_tz=tz,
+                clock_skew_ms=skew_ms,
+                tlp_level=tlp,
+                source_tool=source_tool,
+                force=force,
+            )
+        if as_json:
+            _emit_json(result.model_dump(mode="json"))
+        else:
+            status_word = "DEDUPLICATED" if result.deduplicated else "INGESTED"
+            typer.echo(
+                f"{status_word}: {result.artifact.id} ({result.normalizer_version}) "
+                f"events={result.events_inserted} entities={result.entities_extracted} "
+                f"edges={result.edges_created}"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("reindex")
+def reindex_artifacts(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    artifact: Annotated[
+        str | None,
+        typer.Option("--artifact", help="Optional single artifact ID to reindex."),
+    ] = None,
+    format_name: Annotated[
+        str | None,
+        typer.Option("--format", help="Override normalizer name for reindexing."),
+    ] = None,
+    mapping: Annotated[
+        Path | None,
+        typer.Option("--mapping", help="Override with declarative YAML mapping normalizer."),
+    ] = None,
+    tz: Annotated[
+        str,
+        typer.Option("--tz", help="Assumed IANA timezone for naive timestamps."),
+    ] = "UTC",
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Deterministically reindex sealed artifacts from `artifacts/` without duplicating IDs."""
+    try:
+        mgr = _manager()
+        svc = IngestionService()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            result = svc.reindex(
+                handle,
+                artifact_id=artifact,
+                format_name=format_name,
+                mapping_path=mapping,
+                assumed_tz=tz,
+            )
+        if as_json:
+            _emit_json(result.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"REINDEXED: processed={result.artifacts_processed} "
+                f"failed={result.artifacts_failed} events={result.events_inserted} "
+                f"entities={result.entities_extracted} edges={result.edges_created}"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("skew")
+def set_skew(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    artifact_id: Annotated[str, typer.Argument(help="Target artifact ID.")],
+    clock_skew_ms: Annotated[
+        int,
+        typer.Argument(help="Clock-skew offset in milliseconds (use `-- -5000` for negative)."),
+    ],
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Adjust non-destructive artifact clock skew (`effective_events` view only)."""
+    try:
+        mgr = _manager()
+        svc = IngestionService()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            result = svc.set_artifact_skew(handle, artifact_id, clock_skew_ms)
+        if as_json:
+            _emit_json(result.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"SKEW UPDATED: {result.artifact_id} "
+                f"{result.old_clock_skew_ms}ms -> {result.new_clock_skew_ms}ms"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+def _parse_kv_params(raw_params: list[str]) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in raw_params:
+        if "=" not in item:
+            raise SQLSandboxError(f"Invalid --param value {item!r}; expected KEY=VALUE.")
+        key, val = item.split("=", 1)
+        clean_key = key.strip()
+        if not clean_key:
+            raise SQLSandboxError(f"Empty parameter key in {item!r}.")
+        parsed[clean_key] = val
+    return parsed
+
+
+@app.command("query")
+def query_timeline(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    sql: Annotated[
+        str | None,
+        typer.Argument(help="Inline read-only DuckDB SELECT query."),
+    ] = None,
+    hunt: Annotated[
+        Path | None,
+        typer.Option("--hunt", help="Path to a parameterized .sql or .yaml hunt file."),
+    ] = None,
+    param: Annotated[
+        list[str] | None,
+        typer.Option("-p", "--param", help="Hunt parameter binding KEY=VALUE."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, help="Maximum rows to return."),
+    ] = None,
+    timeout: Annotated[
+        float | None,
+        typer.Option("--timeout", help="Query timeout in seconds."),
+    ] = None,
+    max_bytes: Annotated[
+        int,
+        typer.Option("--max-bytes", min=1024, help="Maximum serialized result bytes."),
+    ] = 2 * 1024 * 1024,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Execute an AST-sandboxed DuckDB SQL query or parameterized hunt file."""
+    try:
+        if (sql is None and hunt is None) or (sql is not None and hunt is not None):
+            raise SQLSandboxError("Specify exactly one of inline SQL or --hunt <path>.")
+        bound_params = _parse_kv_params(param or [])
+        mgr = _manager()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            if hunt is not None:
+                hunt_def = parse_sql_hunt_file(hunt)
+                result = run_sql_hunt(
+                    handle.timeline,
+                    hunt_def,
+                    bound_params,
+                    case_id=handle.case.id,
+                    max_rows=limit,
+                    max_bytes=max_bytes,
+                    timeout_seconds=timeout,
+                )
+            elif sql is not None:
+                result = handle.timeline.execute_sandboxed_query(
+                    sql,
+                    params=bound_params or None,
+                    timeout_seconds=timeout if timeout is not None else 15.0,
+                    max_rows=limit if limit is not None else 1000,
+                    max_bytes=max_bytes,
+                )
+
+        if as_json:
+            _emit_json(result.model_dump(mode="json"))
+        else:
+            if result.columns:
+                typer.echo(" | ".join(_sanitize_terminal_text(c) for c in result.columns))
+            for row in result.rows:
+                typer.echo(" | ".join(_sanitize_terminal_text(cell) for cell in row))
+            trunc = f" (truncated: {result.truncated_reason})" if result.truncated else ""
+            typer.echo(f"-- {result.row_count} row(s) in {result.duration_ms}ms{trunc}")
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("entities")
+def list_case_entities(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    kind: Annotated[
+        EntityKind | None,
+        typer.Option("--kind", help="Filter entities by canonical kind."),
+    ] = None,
+    defang_iocs: Annotated[
+        bool,
+        typer.Option(
+            "--defang/--raw",
+            help="Safely defang network/email observables (default: --defang).",
+        ),
+    ] = True,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", min=1, help="Maximum entities to return."),
+    ] = 100,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """List extracted entities and IOCs in a case."""
+    try:
+        mgr = _manager()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            entities = handle.repo.list_entities(
+                handle.case.id,
+                kind=kind.value if kind is not None else None,
+            )[:limit]
+
+        items: list[dict[str, Any]] = []
+        for ent in entities:
+            if defang_iocs:
+                try:
+                    rendered = defang(ent.kind, ent.canonical_value)
+                except CanonicalizationError:
+                    rendered = ent.canonical_value
+            else:
+                rendered = ent.canonical_value
+            items.append(
+                {
+                    "id": ent.id,
+                    "kind": ent.kind,
+                    "value": rendered,
+                    "canonical_value": ent.canonical_value,
+                    "display_value": ent.display_value,
+                    "alias_token": ent.alias_token,
+                    "verdict": ent.verdict.value,
+                    "first_seen": format_utc_iso(ent.first_seen) if ent.first_seen else None,
+                    "last_seen": format_utc_iso(ent.last_seen) if ent.last_seen else None,
+                }
+            )
+
+        if as_json:
+            _emit_json(items)
+        else:
+            if not items:
+                typer.echo("No entities found.")
+                return
+            for item in items:
+                typer.echo(
+                    f"{_sanitize_terminal_text(item['kind']):14s} "
+                    f"{_sanitize_terminal_text(item['value'])}  "
+                    f"verdict={_sanitize_terminal_text(item['verdict'])}"
+                )
     except PivotIRError as exc:
         _fail(exc)

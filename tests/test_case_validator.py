@@ -10,11 +10,13 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from pivot_ir.core.audit import AuditLogger
 from pivot_ir.core.case_manager import CaseManager
 from pivot_ir.core.case_validator import CaseValidator
 from pivot_ir.core.duckdb_store import HARDENED_DUCKDB_CONFIG
-from pivot_ir.core.errors import CaseIntegrityError
+from pivot_ir.core.errors import AuditVerificationError, CaseIntegrityError
 from pivot_ir.core.models import Proposal, ProposalKind, ProposalStatus
+from pivot_ir.core.sqlite_store import SQLiteCaseRepository
 
 
 def _create_closed_case(case_manager: CaseManager, name: str = "HostileTest") -> tuple[Path, str]:
@@ -219,3 +221,87 @@ def test_validator_warns_untrusted_dirs_and_resets_validated_proposals(
         reloaded = handle.repo.get_proposal(prop.id)
         assert reloaded is not None
         assert reloaded.status == ProposalStatus.STAGED
+
+
+def test_validator_carryover_hardening_traps(case_manager: CaseManager) -> None:
+    """Verify FIND-P1-01, FIND-P1-04, and FIND-P1-05 carryover hardening traps."""
+    # FIND-P1-01: Comment-bypassed / WHEN-bypassed / wrong-event audit trigger DDL
+    case_dir1, cid1 = _create_closed_case(case_manager, "TriggerBypass")
+    conn1 = sqlite3.connect(str(case_dir1 / "case.db"))
+    conn1.execute("DROP TRIGGER audit_log_no_delete")
+    conn1.execute(
+        "CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log "
+        "WHEN 0 BEGIN SELECT RAISE(ABORT, 'x'); END;"
+    )
+    conn1.commit()
+    conn1.close()
+    with pytest.raises(CaseIntegrityError, match="Neutered"):
+        CaseValidator().validate(case_dir1)
+    repo1 = SQLiteCaseRepository(case_dir1 / "case.db", case_dir=case_dir1)
+    try:
+        with pytest.raises(AuditVerificationError):
+            AuditLogger(repo1, case_dir1).verify_chain(cid1)
+    finally:
+        repo1.close()
+
+    case_dir1b, cid1b = _create_closed_case(case_manager, "TriggerCommentSpoof")
+    conn1b = sqlite3.connect(str(case_dir1b / "case.db"))
+    conn1b.execute("DROP TRIGGER audit_log_no_delete")
+    conn1b.execute(
+        "CREATE TRIGGER audit_log_no_delete BEFORE UPDATE ON audit_log "
+        "BEGIN SELECT 1; -- RAISE(ABORT, 'fake')\n END;"
+    )
+    conn1b.commit()
+    conn1b.close()
+    with pytest.raises(CaseIntegrityError, match="Neutered"):
+        CaseValidator().validate(case_dir1b)
+    repo1b = SQLiteCaseRepository(case_dir1b / "case.db", case_dir=case_dir1b)
+    try:
+        with pytest.raises(AuditVerificationError):
+            AuditLogger(repo1b, case_dir1b).verify_chain(cid1b)
+    finally:
+        repo1b.close()
+
+    # FIND-P1-04: Invalid case_id in case.json + case.db
+    case_dir2, _ = _create_closed_case(case_manager, "BadCaseId")
+    manifest_path = case_dir2 / "case.json"
+    mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+    mdata["case_id"] = "../../evil"
+    manifest_path.write_text(json.dumps(mdata), encoding="utf-8")
+    with pytest.raises(CaseIntegrityError):
+        CaseValidator().validate(case_dir2)
+
+    # FIND-P1-05: Extra SQLite table `evil_tbl`
+    case_dir3, _ = _create_closed_case(case_manager, "ExtraSqliteTbl")
+    conn3 = sqlite3.connect(str(case_dir3 / "case.db"))
+    conn3.execute("CREATE TABLE evil_tbl (x TEXT)")
+    conn3.commit()
+    conn3.close()
+    with pytest.raises(CaseIntegrityError, match="Unexpected SQLite table"):
+        CaseValidator().validate(case_dir3)
+
+    # FIND-P1-05: DuckDB table in non-main schema `evil.x`
+    case_dir4, _ = _create_closed_case(case_manager, "EvilDuckSchema")
+    dconn = duckdb.connect(
+        str(case_dir4 / "analytics.duckdb"), config=dict(HARDENED_DUCKDB_CONFIG)
+    )
+    dconn.execute("CREATE SCHEMA evil")
+    dconn.execute("CREATE TABLE evil.x (payload VARCHAR)")
+    dconn.close()
+    with pytest.raises(CaseIntegrityError, match="non-main DuckDB schema"):
+        CaseValidator().validate(case_dir4)
+
+    # FIND-P1-05: DuckDB events row belonging to wrong case_id
+    case_dir5, _ = _create_closed_case(case_manager, "WrongDuckCaseId")
+    dconn5 = duckdb.connect(
+        str(case_dir5 / "analytics.duckdb"), config=dict(HARDENED_DUCKDB_CONFIG)
+    )
+    dconn5.execute(
+        "INSERT INTO events (event_id, case_id, timestamp_utc, timestamp_raw, source_type, "
+        "artifact_id, raw_offset, normalized_json) VALUES "
+        "('ev1', 'other_case', TIMESTAMP '2026-01-01 00:00:00', '2026-01-01', 'jsonl', "
+        "'art1', 'line:1', '{}')"
+    )
+    dconn5.close()
+    with pytest.raises(CaseIntegrityError, match="unexpected case_id"):
+        CaseValidator().validate(case_dir5)

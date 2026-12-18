@@ -1,0 +1,35 @@
+name: custom_edr_jsonl
+version: "1.0"
+description: Custom EDR telemetry mapping
+input_format: jsonl
+source_type: custom_edr
+file_patterns:
+  - "*.edr.jsonl"
+required_fields:
+  - meta.ts
+  - event_name
+timestamp:
+  field: meta.ts
+  format: iso8601
+fields:
+  event_category: category
+  action: event_name
+  summary: detail
+  severity: sev
+  host: endpoint.hostname
+  user_name: actor.user
+  process_name: proc.path
+  src_ip: net.src
+  dst_ip: net.dst
+static_fields:
+  event_category: endpoint
+observables:
+  - field: ioc.hash
+    kind: sha256
+    role: indicator
+edges:
+  - source_field: proc.path
+    source_kind: process
+    relation_type: contacted
+    target_field: net.dst
+    target_kind: ipv4

@@ -17,12 +17,20 @@ from pivot_ir.core.duckdb_store import (
     HARDENED_DUCKDB_CONFIG,
 )
 from pivot_ir.core.errors import AuditVerificationError, CaseIntegrityError
-from pivot_ir.core.models import CaseManifest, ProposalStatus, ValidationReport, parse_utc_iso
+from pivot_ir.core.models import (
+    CASE_ID_RE,
+    CaseManifest,
+    ProposalStatus,
+    ValidationReport,
+    parse_utc_iso,
+)
 from pivot_ir.core.sqlite_store import (
     CANONICAL_AUDIT_TRIGGERS,
+    CANONICAL_SQLITE_TABLES,
     CURRENT_SQLITE_SCHEMA_VERSION,
     SQLiteCaseRepository,
     validate_confined_relpath,
+    verify_audit_trigger_ddl,
 )
 
 _UNTRUSTED_CUSTOMIZATION_DIRS: Final[frozenset[str]] = frozenset(
@@ -53,7 +61,11 @@ class CaseValidator:
             manifest,
             reset_proposals=reset_proposals,
         )
-        self._stage3_duckdb_audit(case_dir, repair_view=repair_view)
+        self._stage3_duckdb_audit(
+            case_dir,
+            repair_view=repair_view,
+            expected_case_id=manifest.case_id,
+        )
         self._stage4_audit_chain(case_dir, manifest)
 
         return ValidationReport(
@@ -118,6 +130,9 @@ class CaseValidator:
         except AuditVerificationError as exc:
             raise CaseIntegrityError(str(exc)) from exc
 
+        if not CASE_ID_RE.fullmatch(manifest.case_id):
+            raise CaseIntegrityError(f"Invalid case_id in manifest: {manifest.case_id!r}")
+
         if manifest.schema_version < 1 or manifest.schema_version > CURRENT_SQLITE_SCHEMA_VERSION:
             raise CaseIntegrityError(
                 f"Unsupported case manifest schema_version={manifest.schema_version}."
@@ -152,26 +167,41 @@ class CaseValidator:
             ).fetchall()
 
             found_triggers: set[str] = set()
+            found_tables: set[str] = set()
             for row in master_rows:
                 obj_type = str(row["type"])
                 name = str(row["name"])
                 tbl_name = str(row["tbl_name"])
-                sql_upper = str(row["sql"] or "").upper()
+                raw_sql = str(row["sql"]) if row["sql"] is not None else None
+                sql_upper = (raw_sql or "").upper()
 
                 if obj_type == "view":
                     raise CaseIntegrityError(f"Unexpected SQLite VIEW in case.db: {name!r}")
-                if obj_type == "table" and "CREATE VIRTUAL TABLE" in sql_upper:
-                    raise CaseIntegrityError(
-                        f"Unexpected SQLite VIRTUAL TABLE in case.db: {name!r}"
-                    )
+                if obj_type == "table":
+                    if "CREATE VIRTUAL TABLE" in sql_upper:
+                        raise CaseIntegrityError(
+                            f"Unexpected SQLite VIRTUAL TABLE in case.db: {name!r}"
+                        )
+                    found_tables.add(name)
                 if obj_type == "trigger":
                     if name not in CANONICAL_AUDIT_TRIGGERS:
                         raise CaseIntegrityError(f"Unexpected SQLite trigger in case.db: {name!r}")
-                    if tbl_name != "audit_log" or "RAISE(ABORT" not in sql_upper:
+                    if not verify_audit_trigger_ddl(name, tbl_name, raw_sql):
                         raise CaseIntegrityError(
                             f"Neutered or misbound audit trigger in case.db: {name!r}"
                         )
                     found_triggers.add(name)
+
+            extra_tables = found_tables - (CANONICAL_SQLITE_TABLES | {"sqlite_sequence"})
+            if extra_tables:
+                raise CaseIntegrityError(
+                    f"Unexpected SQLite table(s) in case.db: {sorted(extra_tables)}"
+                )
+            missing_tables = CANONICAL_SQLITE_TABLES - found_tables
+            if missing_tables:
+                raise CaseIntegrityError(
+                    f"Missing required SQLite table(s) in case.db: {sorted(missing_tables)}"
+                )
 
             if found_triggers != CANONICAL_AUDIT_TRIGGERS:
                 raise CaseIntegrityError(
@@ -229,7 +259,13 @@ class CaseValidator:
         finally:
             conn.close()
 
-    def _stage3_duckdb_audit(self, case_dir: Path, *, repair_view: bool) -> None:
+    def _stage3_duckdb_audit(
+        self,
+        case_dir: Path,
+        *,
+        repair_view: bool,
+        expected_case_id: str | None = None,
+    ) -> None:
         duck_path = case_dir / "analytics.duckdb"
         try:
             conn = duckdb.connect(str(duck_path), config=dict(HARDENED_DUCKDB_CONFIG))
@@ -239,12 +275,20 @@ class CaseValidator:
         try:
             tables = conn.execute(
                 """
-                SELECT table_name, table_type
+                SELECT table_schema, table_name, table_type
                 FROM information_schema.tables
-                WHERE table_schema = 'main'
+                WHERE table_catalog = current_database()
+                  AND table_schema NOT IN ('information_schema', 'pg_catalog')
                 """
             ).fetchall()
-            found: dict[str, str] = {str(r[0]): str(r[1]) for r in tables}
+            found: dict[str, str] = {}
+            for schema_name, table_name, table_type in tables:
+                if str(schema_name) != "main":
+                    raise CaseIntegrityError(
+                        f"Unexpected non-main DuckDB schema {schema_name!r} "
+                        f"(object {table_name!r}) in analytics.duckdb."
+                    )
+                found[str(table_name)] = str(table_type)
 
             for required in _REQUIRED_DUCKDB_TABLES:
                 if found.get(required) != "BASE TABLE":
@@ -281,6 +325,17 @@ class CaseValidator:
                 raise CaseIntegrityError(
                     f"Untrusted user-defined DuckDB functions/macros detected: {names}"
                 )
+
+            if expected_case_id is not None:
+                mismatch = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE case_id != ?",
+                    [expected_case_id],
+                ).fetchone()
+                if mismatch is not None and int(mismatch[0]) > 0:
+                    raise CaseIntegrityError(
+                        f"DuckDB events contain rows for unexpected case_id "
+                        f"(expected {expected_case_id!r})."
+                    )
 
             if repair_view:
                 conn.execute(EFFECTIVE_EVENTS_VIEW_SQL)

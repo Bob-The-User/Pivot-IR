@@ -1,0 +1,3 @@
+{"@timestamp":"2026-01-15T11:00:00Z","host":{"name":"web-01"},"user":{"name":"www-data"},"process":{"executable":"/usr/bin/curl"},"source":{"ip":"198.51.100.50"},"destination":{"ip":"203.0.113.88"},"event":{"action":"network_connect","category":"network"},"log":{"level":"warning"},"message":"Outbound curl to hxxps://Evil[.]Example/CaseSensitive?Tok=AbC"}
+NOT_VALID_JSON_LINE
+{"timestamp":"2026-01-15 11:05:00","hostname":"web-01","user_name":"-","process_name":"nginx","action":"http_request","severity":"info","summary":"Health check OK"}

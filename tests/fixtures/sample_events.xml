@@ -1,0 +1,18 @@
+<Events>
+  <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+    <System>
+      <Provider Name="Microsoft-Windows-Security-Auditing" />
+      <EventID>4625</EventID>
+      <Level>3</Level>
+      <TimeCreated SystemTime="2026-01-15T10:05:00.000000Z" />
+      <EventRecordID>101</EventRecordID>
+      <Channel>Security</Channel>
+      <Computer>DC01.corp.local</Computer>
+    </System>
+    <EventData>
+      <Data Name="TargetUserName">bob</Data>
+      <Data Name="SubjectUserName">-</Data>
+      <Data Name="IpAddress">198.51.100.99</Data>
+    </EventData>
+  </Event>
+</Events>

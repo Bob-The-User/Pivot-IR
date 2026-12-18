@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Sequence
+import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import duckdb
 
 from pivot_ir.core.canonicalize import canonical_json
-from pivot_ir.core.errors import SchemaMigrationError
+from pivot_ir.core.errors import QueryTimeoutError, SchemaMigrationError, SQLSandboxError
 from pivot_ir.core.models import (
     EffectiveEvent,
     Event,
     EventEntity,
+    SQLQueryResult,
     normalize_utc_datetime,
 )
+from pivot_ir.core.sql_sandbox import normalize_cell_value, validate_hunt_sql
 
 CURRENT_DUCKDB_SCHEMA_VERSION: Final[int] = 1
 
@@ -26,6 +29,7 @@ HARDENED_DUCKDB_CONFIG: Final[dict[str, bool | str]] = {
     "autoinstall_known_extensions": False,
     "autoload_known_extensions": False,
     "allow_persistent_secrets": False,
+    "memory_limit": "512MB",
 }
 
 EFFECTIVE_EVENTS_VIEW_SQL: Final[str] = """
@@ -324,6 +328,115 @@ class DuckDBTimelineStore:
         finally:
             cursor.close()
         return int(row[0]) if row is not None else 0
+
+    def execute_sandboxed_query(
+        self,
+        sql: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        timeout_seconds: float = 15.0,
+        max_rows: int = 1000,
+        max_bytes: int = 2 * 1024 * 1024,
+    ) -> SQLQueryResult:
+        """Execute a Layer-1 validated SQL query on an isolated cursor with timeout/caps."""
+        validated_sql = validate_hunt_sql(sql)
+        if timeout_seconds <= 0:
+            raise SQLSandboxError("timeout_seconds must be > 0.")
+        if max_rows < 1:
+            raise SQLSandboxError("max_rows must be >= 1.")
+        if max_bytes < 1024:
+            raise SQLSandboxError("max_bytes must be >= 1024.")
+
+        start = time.monotonic()
+        timed_out = threading.Event()
+        cursor = self._conn.cursor()
+
+        def _on_timeout() -> None:
+            timed_out.set()
+            try:
+                cursor.interrupt()
+            except duckdb.Error:
+                pass
+
+        timer = threading.Timer(timeout_seconds, _on_timeout)
+        timer.daemon = True
+        timer.start()
+
+        rows: list[list[Any]] = []
+        columns: list[str] = []
+        truncated = False
+        truncated_reason: Literal["max_rows", "max_bytes"] | None = None
+        total_bytes = 0
+
+        try:
+            if params:
+                cursor.execute(validated_sql, dict(params))
+            else:
+                cursor.execute(validated_sql)
+
+            columns = [str(desc[0]) for desc in (cursor.description or [])]
+
+            while not truncated:
+                batch = cursor.fetchmany(250)
+                if not batch:
+                    break
+                for raw_row in batch:
+                    if len(rows) >= max_rows:
+                        truncated = True
+                        truncated_reason = "max_rows"
+                        break
+                    norm_row = [normalize_cell_value(cell) for cell in raw_row]
+                    row_bytes = len(
+                        json.dumps(
+                            norm_row,
+                            separators=(",", ":"),
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                    )
+                    if total_bytes + row_bytes > max_bytes:
+                        truncated = True
+                        truncated_reason = "max_bytes"
+                        break
+                    rows.append(norm_row)
+                    total_bytes += row_bytes
+
+                if not truncated and len(rows) >= max_rows:
+                    probe = cursor.fetchmany(1)
+                    if probe:
+                        truncated = True
+                        truncated_reason = "max_rows"
+                    break
+
+            if timed_out.is_set():
+                raise QueryTimeoutError(
+                    f"Query exceeded timeout of {timeout_seconds:.2f}s."
+                )
+        except QueryTimeoutError:
+            raise
+        except duckdb.InterruptException as exc:
+            raise QueryTimeoutError(
+                f"Query exceeded timeout of {timeout_seconds:.2f}s."
+            ) from exc
+        except duckdb.Error as exc:
+            if timed_out.is_set():
+                raise QueryTimeoutError(
+                    f"Query exceeded timeout of {timeout_seconds:.2f}s."
+                ) from exc
+            raise SQLSandboxError(f"DuckDB query error: {exc}") from exc
+        finally:
+            timer.cancel()
+            cursor.close()
+
+        duration_ms = max(0, int((time.monotonic() - start) * 1000))
+        return SQLQueryResult(
+            sql=validated_sql,
+            columns=columns,
+            rows=rows,
+            row_count=len(rows),
+            truncated=truncated,
+            truncated_reason=truncated_reason,
+            duration_ms=duration_ms,
+        )
 
     def close(self) -> None:
         """Close the DuckDB connection."""
