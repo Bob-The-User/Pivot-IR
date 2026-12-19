@@ -100,6 +100,10 @@ _WIN_PATH_RE: Final[re.Pattern[str]] = re.compile(
 _UNIX_PATH_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_])/(?:etc|tmp|var|usr|opt|root|home|bin|sbin|dev/shm|proc)/[^\s\"'<>|]{1,1024}"
 )
+_ISO_TIMESTAMP_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\b",
+    re.IGNORECASE,
+)
 _DOMAIN_RE: Final[re.Pattern[str]] = re.compile(
     r"\b[A-Za-z0-9\-]{1,63}(?:(?:\.|\[\.\])[A-Za-z0-9\-]{1,63})+\b"
 )
@@ -282,14 +286,21 @@ class IOCExtractor:
                 results.append((EntityKind.UNIX_PATH, tok))
                 _mask_span(chars, match.start(), match.start() + len(tok))
 
-        # 13. Domains (filtering common file extensions)
+        # 12b. Mask ISO-8601 timestamps before domain scanning (e.g., avoid `00.000000z`)
+        for match in _ISO_TIMESTAMP_RE.finditer(_current_text()):
+            _mask_span(chars, match.start(), match.end())
+
+        # 13. Domains (filtering common file extensions and digit-leading TLDs)
         for match in _DOMAIN_RE.finditer(_current_text()):
             tok = match.group(0)
             if len(tok) > _MAX_DOMAIN_LEN or _has_ignored_extension(tok):
                 continue
             try:
-                canonicalize(EntityKind.DOMAIN, tok)
+                canon = canonicalize(EntityKind.DOMAIN, tok)
             except CanonicalizationError:
+                continue
+            canon_tld = canon.canonical_value.rsplit(".", 1)[-1]
+            if not canon_tld or canon_tld[0].isdigit():
                 continue
             results.append((EntityKind.DOMAIN, tok))
 

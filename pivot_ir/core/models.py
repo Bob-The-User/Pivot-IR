@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 import secrets
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]+")
 CASE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
@@ -626,3 +627,55 @@ class SkewUpdateResult(StrictModel):
     artifact_id: str
     old_clock_skew_ms: int
     new_clock_skew_ms: int
+
+
+POLICY_BOOL_SETTING_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "allow_hash_only_osint",
+        "allow_external_uploads",
+        "allow_tlp_red_cloud_llm",
+        "require_hitl_internal_query",
+        "require_hitl_clear_osint",
+    }
+)
+
+
+class CasePolicySettings(StrictModel):
+    """Strictly typed per-case policy override flags (fail-closed on non-bool values)."""
+
+    allow_hash_only_osint: StrictBool = False
+    allow_external_uploads: StrictBool = False
+    allow_tlp_red_cloud_llm: StrictBool = False
+    require_hitl_internal_query: StrictBool = False
+    require_hitl_clear_osint: StrictBool = False
+
+    @classmethod
+    def from_case_settings(cls, settings: Mapping[str, Any]) -> CasePolicySettings:
+        """Build `CasePolicySettings` from raw `case.settings`, treating only exact `True` as on."""
+        return cls(
+            allow_hash_only_osint=settings.get("allow_hash_only_osint") is True,
+            allow_external_uploads=settings.get("allow_external_uploads") is True,
+            allow_tlp_red_cloud_llm=settings.get("allow_tlp_red_cloud_llm") is True,
+            require_hitl_internal_query=settings.get("require_hitl_internal_query") is True,
+            require_hitl_clear_osint=settings.get("require_hitl_clear_osint") is True,
+        )
+
+
+class ToolOutputPointer(StrictModel):
+    """Pointer-First bounded return envelope for CLI wrappers and deterministic tools."""
+
+    tool_name: str
+    artifact_id: str
+    artifact_sha256: str
+    size_bytes: int = Field(ge=0)
+    row_count: int = Field(default=0, ge=0)
+    events_inserted: int = Field(default=0, ge=0)
+    entities_extracted: int = Field(default=0, ge=0)
+    top_entities: list[dict[str, Any]] = Field(default_factory=list)
+    preview: str = ""
+    preview_truncated: bool = False
+    preview_fenced: str | None = None
+    next_query_hint: str = ""
+    returncode: int | None = None
+    timed_out: bool = False
+    output_truncated: bool = False

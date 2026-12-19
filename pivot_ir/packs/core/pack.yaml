@@ -1,0 +1,20 @@
+name: core
+version: 0.1.0
+description: Built-in Pivot-IR Core DFIR & Threat Hunting Pack.
+author: Pivot-IR Contributors
+license: Apache-2.0
+files:
+  agents/lead-investigator.md: 62b45c79e187ffa45385bc7b8a81418fb578289c65118ab129e9b9549f4b63b8
+  agents/timeline-hunter.md: a4d328b0357f3c1fabec9c2360e2a76c078b46ea219a82b494bd351a147d46af
+  hunts/suspicious_process_activity.sql: 0fa4179eb1604d08faca384e7f438c9106db8bf9a2d3f9860459d2b2d31dc863
+  hunts/timeline_overview.sql: fe244c390ae3957d84f26b1feae01977303b9c81785000a1c3e42c950e2796f7
+  hunts/top_network_indicators.sql: bea5891ac95932299d3b9a29a44226c0a8e2a378a3fc4ea5b5a1c8bb10a04f20
+  pipelines/artifact_strings_triage.yaml: 513b5a6b3a77f6f29d50c788c031f40eb8214f8f6ded9cc03edfd5ca6e0c7d77
+  pipelines/ingest_and_triage.yaml: d0d98eb3d6ed84f8d42f0400a647482af8d19493147fb051a53dba90ac16fd18
+  rules/opsec-and-provenance.md: 84ff508238f199645ac697dca94f0a188ed0a5639385d51aecdc0a76c45231f0
+  skills/suspicious-execution/SKILL.md: a75b78c06bcfca78850fb6e1a783e7a93a5543ee0c3e302f09f88ed58db6ddd5
+  skills/triage-workflow/SKILL.md: 18a3ab1a38d19cf64d128da31023daa9d5104c40dcb04c9318a91881c40f678b
+  wrappers/hayabusa.yaml: 338f4fc8e9096a81626493a22ca091af839c83334355979bcf6f03d165417a5e
+  wrappers/strings.yaml: b9e7483737592988760c6f5817ec36cf2f3cae1e4b2bdae7a94c896c4c297f2b
+  wrappers/tshark.yaml: 0a4f0164410ad8bc9aa44cab5a9f2cf79f82ced9c19c6c87821a0cec60172a54
+  wrappers/yara.yaml: 605cc905a3fc48fc34c36305e92b2c7efcc1d0487fc5cb83d485dc729330f671

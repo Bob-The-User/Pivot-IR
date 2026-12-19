@@ -1,0 +1,30 @@
+name: strings
+version: "1.0"
+description: Extract printable ASCII/UTF-8 strings from a sealed case artifact inside local_sandbox.
+binary: strings
+risk_tier: local_sandbox
+uploads_raw_artifact: false
+timeout_seconds: 60.0
+max_output_bytes: 16777216
+expected_exit_codes:
+  - 0
+output_filename_ext: .txt
+params:
+  - name: artifact_id
+    type: artifact_path
+    required: true
+    description: Case artifact ID to extract printable strings from.
+  - name: min_length
+    type: int
+    required: false
+    default: 4
+    min_value: 2
+    max_value: 256
+    description: Minimum printable string length.
+args:
+  - kind: flag_param
+    flag: -n
+    param: min_length
+  - kind: end_of_options
+  - kind: param
+    param: artifact_id

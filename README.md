@@ -2,7 +2,7 @@
 
 **Pivot-IR** is a local-first Digital Forensics & Incident Response (DFIR) and Threat Hunting workbench designed around deterministic ingestion, cryptographic provenance, portable case bundles, and fail-closed security boundaries.
 
-> **Current Milestone:** Phase 2 — Deterministic Ingestion, Normalizers & AST-Sandboxed SQL Hunting.
+> **Current Milestone:** Phase 3 — Policy Engine, CLI Wrappers, Pack Loader & Zero-LLM Deterministic Pipelines.
 
 ## Core Design Principles
 
@@ -54,16 +54,27 @@ pixi run pivot entities <case-id> --defang
 # Store and list isolated credentials (interactive TTY or --value-fd)
 pixi run pivot secret set VIRUSTOTAL_API_KEY --vault-only
 pixi run pivot secret list --vault-only
+
+# Policy governance, pinned packs, sandboxed CLI wrappers, and deterministic pipelines
+pixi run pivot case policy <case-id> --allow-hash-only-osint
+pixi run pivot packs list
+pixi run pivot packs inspect core --skill triage-workflow
+pixi run pivot tools list
+pixi run pivot pipeline list
+pixi run pivot pipeline run <case-id> ingest_and_triage -p source_path=/path/to/events.jsonl
+pixi run pivot approvals list <case-id> --status pending
 ```
 
-See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md) and [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md) for full CLI flags, environment variables, and hunt syntax.
+See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md), [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md), and [Policy, CLI Wrappers & Pipelines](docs/user/policy-and-pipelines.md) for full CLI flags, environment variables, and hunt syntax.
 
 ## Documentation
 
 - **User Guide (Setup & Secrets):** [docs/user/quickstart-and-secrets.md](docs/user/quickstart-and-secrets.md)
 - **User Guide (Ingestion & SQL Hunting):** [docs/user/ingestion-and-hunting.md](docs/user/ingestion-and-hunting.md)
+- **User Guide (Policy, Wrappers & Pipelines):** [docs/user/policy-and-pipelines.md](docs/user/policy-and-pipelines.md)
 - **Developer Architecture & Schema:** [docs/dev/architecture-and-schema.md](docs/dev/architecture-and-schema.md)
 - **Developer Guide (Writing Normalizers):** [docs/dev/writing-normalizers.md](docs/dev/writing-normalizers.md)
+- **Developer Guide (Writing Packs & Skills):** [docs/dev/writing-packs-and-skills.md](docs/dev/writing-packs-and-skills.md)
 - **Contributing & Quality Gates:** [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License

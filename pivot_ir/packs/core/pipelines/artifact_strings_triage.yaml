@@ -1,0 +1,21 @@
+name: artifact_strings_triage
+version: "1.0"
+description: HITL-gated local_sandbox strings extraction over a sealed case artifact.
+params:
+  - name: artifact_id
+    type: artifact_id
+    required: true
+    description: Existing sealed artifact ID in the target case.
+  - name: min_length
+    type: int
+    required: false
+    default: 4
+    description: Minimum printable string length.
+steps:
+  - id: extract_strings
+    kind: cli_wrapper
+    description: Run sandboxed strings extraction over the sealed artifact.
+    wrapper: strings
+    params:
+      artifact_id: "${params.artifact_id}"
+      min_length: "${params.min_length}"

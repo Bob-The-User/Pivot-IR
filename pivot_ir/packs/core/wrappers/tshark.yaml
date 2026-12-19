@@ -1,0 +1,40 @@
+name: tshark
+version: "1.0"
+description: Offline PCAP packet summary via tshark with live DNS resolution disabled (-n).
+binary: tshark
+risk_tier: local_sandbox
+uploads_raw_artifact: false
+timeout_seconds: 120.0
+max_output_bytes: 33554432
+expected_exit_codes:
+  - 0
+output_filename_ext: .txt
+params:
+  - name: artifact_id
+    type: artifact_path
+    required: true
+    description: Sealed PCAP/PCAPNG artifact ID to inspect offline.
+  - name: packet_count
+    type: int
+    required: false
+    default: 500
+    min_value: 1
+    max_value: 50000
+    description: Maximum packets to emit (-c).
+  - name: display_filter
+    type: ioc_string
+    required: false
+    max_length: 256
+    description: Optional Wireshark display filter (-Y).
+args:
+  - kind: literal
+    value: -n
+  - kind: flag_param
+    flag: -r
+    param: artifact_id
+  - kind: flag_param
+    flag: -c
+    param: packet_count
+  - kind: flag_param
+    flag: -Y
+    param: display_filter

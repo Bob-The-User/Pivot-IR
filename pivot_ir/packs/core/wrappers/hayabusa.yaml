@@ -1,0 +1,40 @@
+name: hayabusa
+version: "1.0"
+description: Run Hayabusa offline Sigma detection over a sealed Windows EVTX artifact (CSV output).
+binary: hayabusa
+risk_tier: local_sandbox
+uploads_raw_artifact: false
+timeout_seconds: 180.0
+max_output_bytes: 67108864
+expected_exit_codes:
+  - 0
+output_normalizer: csv
+output_filename_ext: .csv
+params:
+  - name: artifact_id
+    type: artifact_path
+    required: true
+    description: Sealed EVTX artifact ID to scan.
+  - name: profile
+    type: enum
+    required: false
+    default: standard
+    choices:
+      - minimal
+      - standard
+      - verbose
+      - all-field-info
+    description: Hayabusa output profile.
+args:
+  - kind: literal
+    value: csv-timeline
+  - kind: flag_param
+    flag: -f
+    param: artifact_id
+  - kind: flag_param
+    flag: -p
+    param: profile
+  - kind: literal
+    value: --no-wizard
+  - kind: literal
+    value: --quiet

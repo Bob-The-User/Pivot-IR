@@ -6,12 +6,14 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Final
-from xml.etree.ElementTree import Element, ParseError
+from typing import TYPE_CHECKING, Any, Final
 
 import defusedxml.ElementTree as DefusedET
 from defusedxml import DefusedXmlException
 from evtx import PyEvtxParser
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
 
 from pivot_ir.core.canonicalize import canonicalize
 from pivot_ir.core.errors import CanonicalizationError, IngestionError
@@ -424,7 +426,7 @@ class EvtxNormalizer:
 
         try:
             root = DefusedET.fromstring(xml_text)
-        except (DefusedXmlException, ParseError, ValueError) as exc:
+        except (DefusedXmlException, DefusedET.ParseError, ValueError) as exc:
             raise IngestionError(f"Unsafe or malformed Event XML in {path}: {exc}") from exc
 
         root_tag = _strip_ns(root.tag)

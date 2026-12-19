@@ -17,6 +17,7 @@ from pivot_ir.core.errors import (
     CaseIntegrityError,
     CaseNotFoundError,
     CitationIntegrityError,
+    PolicyDeniedError,
     SchemaMigrationError,
 )
 from pivot_ir.core.models import (
@@ -73,8 +74,6 @@ CANONICAL_SQLITE_TABLES: Final[frozenset[str]] = frozenset(
     }
 )
 
-_LINE_COMMENT_RE: Final[re.Pattern[str]] = re.compile(r"--[^\n]*")
-_BLOCK_COMMENT_RE: Final[re.Pattern[str]] = re.compile(r"/\*.*?\*/", re.DOTALL)
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
 _TRIGGER_DDL_PATTERNS: Final[dict[str, re.Pattern[str]]] = {
     "audit_log_no_update": re.compile(
@@ -92,9 +91,9 @@ def verify_audit_trigger_ddl(name: str, tbl_name: str, sql: str | None) -> bool:
     """Verify an `audit_log` append-only trigger DDL matches the canonical abort pattern."""
     if name not in CANONICAL_AUDIT_TRIGGERS or tbl_name != "audit_log" or not sql:
         return False
-    stripped = _LINE_COMMENT_RE.sub(" ", sql)
-    stripped = _BLOCK_COMMENT_RE.sub(" ", stripped)
-    normalized = _WHITESPACE_RE.sub(" ", stripped).strip().upper()
+    if "--" in sql or "/*" in sql or "*/" in sql:
+        return False
+    normalized = _WHITESPACE_RE.sub(" ", sql).strip().upper()
     if " WHEN " in normalized:
         return False
     pattern = _TRIGGER_DDL_PATTERNS.get(name)
@@ -1295,6 +1294,37 @@ class SQLiteCaseRepository:
             raise CaseIntegrityError(f"PipelineRun disappeared during update: {run_id}")
         return self._row_to_pipeline_run(updated)
 
+    def get_pipeline_run(self, run_id: str) -> PipelineRun | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM pipeline_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+        return self._row_to_pipeline_run(row) if row is not None else None
+
+    def list_pipeline_runs(
+        self,
+        case_id: str,
+        *,
+        status: RunStatus | None = None,
+    ) -> list[PipelineRun]:
+        with self._lock:
+            if status is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM pipeline_runs WHERE case_id = ? ORDER BY started_at ASC, id ASC",
+                    (case_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM pipeline_runs
+                    WHERE case_id = ? AND status = ?
+                    ORDER BY started_at ASC, id ASC
+                    """,
+                    (case_id, status.value),
+                ).fetchall()
+        return [self._row_to_pipeline_run(r) for r in rows]
+
     def create_proposal(self, proposal: Proposal) -> Proposal:
         with self.transaction():
             self._conn.execute(
@@ -1410,6 +1440,33 @@ class SQLiteCaseRepository:
             ).fetchone()
         return self._row_to_approval(row) if row is not None else None
 
+    def list_approvals(
+        self,
+        case_id: str,
+        *,
+        status: ApprovalStatus | None = None,
+        pipeline_run_id: str | None = None,
+        agent_run_id: str | None = None,
+    ) -> list[Approval]:
+        clauses = ["case_id = ?"]
+        params: list[Any] = [case_id]
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        if pipeline_run_id is not None:
+            clauses.append("pipeline_run_id = ?")
+            params.append(pipeline_run_id)
+        if agent_run_id is not None:
+            clauses.append("agent_run_id = ?")
+            params.append(agent_run_id)
+        where_sql = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM approvals WHERE {where_sql} ORDER BY created_at ASC, id ASC",  # noqa: S608
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_approval(r) for r in rows]
+
     def decide_approval(
         self,
         approval_id: str,
@@ -1418,9 +1475,23 @@ class SQLiteCaseRepository:
         decided_by: str,
         edited_args: dict[str, Any] | None = None,
     ) -> Approval:
+        if status == ApprovalStatus.PENDING:
+            raise PolicyDeniedError("Cannot decide an approval back to 'pending'.")
         decided_iso = format_utc_iso(utc_now())
         with self.transaction():
-            cur = self._conn.execute(
+            existing_row = self._conn.execute(
+                "SELECT * FROM approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+            if existing_row is None:
+                raise CaseIntegrityError(f"Approval not found: {approval_id}")
+            current = self._row_to_approval(existing_row)
+            if current.status != ApprovalStatus.PENDING:
+                raise PolicyDeniedError(
+                    f"Approval {approval_id} has already been decided "
+                    f"(current status: {current.status.value})."
+                )
+            self._conn.execute(
                 """
                 UPDATE approvals
                 SET status = ?, decided_by = ?, edited_args_json = ?, decided_at = ?
@@ -1434,8 +1505,6 @@ class SQLiteCaseRepository:
                     approval_id,
                 ),
             )
-            if cur.rowcount == 0:
-                raise CaseIntegrityError(f"Approval not found: {approval_id}")
             row = self._conn.execute(
                 "SELECT * FROM approvals WHERE id = ?",
                 (approval_id,),

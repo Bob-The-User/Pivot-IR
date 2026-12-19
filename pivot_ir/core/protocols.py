@@ -201,6 +201,19 @@ class CaseRepository(Protocol):
         """Update status, step summary, or completion timestamp of a pipeline run."""
         ...
 
+    def get_pipeline_run(self, run_id: str) -> PipelineRun | None:
+        """Fetch a deterministic pipeline run record by ID."""
+        ...
+
+    def list_pipeline_runs(
+        self,
+        case_id: str,
+        *,
+        status: RunStatus | None = None,
+    ) -> list[PipelineRun]:
+        """List deterministic pipeline runs in a case, optionally filtered by status."""
+        ...
+
     def create_proposal(self, proposal: Proposal) -> Proposal:
         """Stage a quarantined workflow crystallization proposal."""
         ...
@@ -228,6 +241,17 @@ class CaseRepository(Protocol):
 
     def get_approval(self, approval_id: str) -> Approval | None:
         """Fetch an approval record by ID."""
+        ...
+
+    def list_approvals(
+        self,
+        case_id: str,
+        *,
+        status: ApprovalStatus | None = None,
+        pipeline_run_id: str | None = None,
+        agent_run_id: str | None = None,
+    ) -> list[Approval]:
+        """List approval requests in a case with optional status/origin filters."""
         ...
 
     def decide_approval(

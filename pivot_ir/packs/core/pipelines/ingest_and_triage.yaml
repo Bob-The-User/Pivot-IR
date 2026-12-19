@@ -1,0 +1,43 @@
+name: ingest_and_triage
+version: "1.0"
+description: Zero-LLM deterministic ingestion followed by timeline overview, network, and process hunts.
+params:
+  - name: source_path
+    type: path
+    required: true
+    description: Path to the forensic evidence file to ingest.
+  - name: format_name
+    type: string
+    required: false
+    default: null
+    description: Optional explicit normalizer name (e.g., evtx, jsonl, csv).
+  - name: assumed_tz
+    type: string
+    required: false
+    default: UTC
+    description: Assumed IANA timezone for naive timestamps.
+steps:
+  - id: ingest_evidence
+    kind: ingest
+    description: Seal, normalize, and extract entities/edges from the source artifact.
+    source_path: "${params.source_path}"
+    format_name: "${params.format_name}"
+    assumed_tz: "${params.assumed_tz}"
+  - id: overview
+    kind: sql_hunt
+    depends_on:
+      - ingest_evidence
+    description: Summarize event counts and UTC time bounds by source_type.
+    hunt: timeline_overview
+  - id: top_network
+    kind: sql_hunt
+    depends_on:
+      - ingest_evidence
+    description: Identify top observed source/destination IP pairs.
+    hunt: top_network_indicators
+  - id: suspicious_processes
+    kind: sql_hunt
+    depends_on:
+      - ingest_evidence
+    description: Surface high-signal LOLBins and scripting engine executions.
+    hunt: suspicious_process_activity

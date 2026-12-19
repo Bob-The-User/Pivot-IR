@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
 import stat
 from pathlib import Path
@@ -19,6 +21,7 @@ from pivot_ir.core.duckdb_store import (
 from pivot_ir.core.errors import AuditVerificationError, CaseIntegrityError
 from pivot_ir.core.models import (
     CASE_ID_RE,
+    POLICY_BOOL_SETTING_KEYS,
     CaseManifest,
     ProposalStatus,
     ValidationReport,
@@ -42,6 +45,7 @@ _REQUIRED_DUCKDB_TABLES: Final[frozenset[str]] = frozenset(
     {"events", "event_entities", "artifact_skew", "schema_meta"}
 )
 _ALLOWED_DUCKDB_OBJECTS: Final[frozenset[str]] = _REQUIRED_DUCKDB_TABLES | {"effective_events"}
+_VIRTUAL_TABLE_RE: Final[re.Pattern[str]] = re.compile(r"\bVIRTUAL\s+TABLE\b")
 
 
 class CaseValidator:
@@ -178,7 +182,7 @@ class CaseValidator:
                 if obj_type == "view":
                     raise CaseIntegrityError(f"Unexpected SQLite VIEW in case.db: {name!r}")
                 if obj_type == "table":
-                    if "CREATE VIRTUAL TABLE" in sql_upper:
+                    if _VIRTUAL_TABLE_RE.search(sql_upper) is not None:
                         raise CaseIntegrityError(
                             f"Unexpected SQLite VIRTUAL TABLE in case.db: {name!r}"
                         )
@@ -226,6 +230,27 @@ class CaseValidator:
                 raise CaseIntegrityError(
                     "Split-brain metadata mismatch between case.json and case.db cases table."
                 )
+
+            try:
+                db_settings = json.loads(str(crow["settings_json"]))
+            except (json.JSONDecodeError, TypeError) as exc:
+                raise CaseIntegrityError(
+                    f"Malformed settings_json in case.db cases table: {exc}"
+                ) from exc
+            if not isinstance(db_settings, dict):
+                raise CaseIntegrityError(
+                    "Invalid settings_json in case.db cases table: expected JSON object."
+                )
+            if db_settings != manifest.settings:
+                raise CaseIntegrityError(
+                    "Split-brain settings mismatch between case.json and case.db cases table."
+                )
+            for key in POLICY_BOOL_SETTING_KEYS:
+                if key in db_settings and type(db_settings[key]) is not bool:
+                    raise CaseIntegrityError(
+                        f"Policy setting {key!r} must be a JSON boolean, "
+                        f"got {type(db_settings[key]).__name__}."
+                    )
 
             for art_row in conn.execute("SELECT stored_relpath FROM artifacts").fetchall():
                 validate_confined_relpath(

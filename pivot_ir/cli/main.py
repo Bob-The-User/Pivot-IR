@@ -13,11 +13,31 @@ from pivot_ir import __version__
 from pivot_ir.core.canonicalize import defang
 from pivot_ir.core.case_manager import CaseManager
 from pivot_ir.core.config import load_global_config
-from pivot_ir.core.errors import CanonicalizationError, PivotIRError, SQLSandboxError
-from pivot_ir.core.models import EntityKind, TLPLevel, format_utc_iso
+from pivot_ir.core.errors import (
+    ApprovalRequiredError,
+    CanonicalizationError,
+    PackError,
+    PipelineError,
+    PivotIRError,
+    PolicyDeniedError,
+    SQLSandboxError,
+    ToolExecutionError,
+)
+from pivot_ir.core.models import (
+    ApprovalStatus,
+    CasePolicySettings,
+    EntityKind,
+    RunStatus,
+    TLPLevel,
+    format_utc_iso,
+)
 from pivot_ir.core.secrets import get_secret_store, read_secret_value
 from pivot_ir.core.sql_sandbox import parse_sql_hunt_file, run_sql_hunt
 from pivot_ir.ingest.service import IngestionService
+from pivot_ir.integrations.cli_wrapper import CLIWrapperRunner
+from pivot_ir.packs.loader import PackLoader
+from pivot_ir.pipelines.runner import PipelineRunner
+from pivot_ir.policy.engine import PolicyEngine
 
 _ANSI_OSC_RE = re.compile(
     r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]"
@@ -43,10 +63,30 @@ secret_app = typer.Typer(
     no_args_is_help=True,
 )
 audit_app = typer.Typer(help="Verify tamper-evident case audit chains.", no_args_is_help=True)
+tools_app = typer.Typer(
+    help="List and run sandboxed declarative CLI wrappers.",
+    no_args_is_help=True,
+)
+packs_app = typer.Typer(
+    help="List and inspect SHA-256-pinned Packs and lazy skills.",
+    no_args_is_help=True,
+)
+pipeline_app = typer.Typer(
+    help="List and execute zero-LLM deterministic YAML pipelines.",
+    no_args_is_help=True,
+)
+approvals_app = typer.Typer(
+    help="Review, approve, or deny persistent HITL approval requests.",
+    no_args_is_help=True,
+)
 
 app.add_typer(case_app, name="case")
 app.add_typer(secret_app, name="secret")
 app.add_typer(audit_app, name="audit")
+app.add_typer(tools_app, name="tools")
+app.add_typer(packs_app, name="packs")
+app.add_typer(pipeline_app, name="pipeline")
+app.add_typer(approvals_app, name="approvals")
 
 
 def _version_callback(value: bool) -> None:
@@ -188,7 +228,7 @@ def case_list(
                 return
             for item in items:
                 typer.echo(
-                    f"{item['case_id']}  name={item['name']!r}  "
+                    f"{item['case_id']}  name={_sanitize_terminal_text(item['name'])!r}  "
                     f"tlp={item['tlp_level']}  offline={item['offline_only']}"
                 )
     except PivotIRError as exc:
@@ -215,7 +255,7 @@ def case_info(
             _emit_json(info)
         else:
             typer.echo(f"Case ID: {info['case_id']}")
-            typer.echo(f"Name: {info['name']}")
+            typer.echo(f"Name: {_sanitize_terminal_text(info['name'])}")
             typer.echo(f"Directory: {info['case_dir']}")
             typer.echo(f"TLP: {info['tlp_level']}  Offline Only: {info['offline_only']}")
             typer.echo(
@@ -224,7 +264,7 @@ def case_info(
             )
             typer.echo(f"Audit Head: seq={info['audit_head_seq']} hash={info['audit_head_hash']}")
             for warning in info["warnings"]:
-                typer.echo(f"Warning: {warning}", err=True)
+                typer.echo(f"Warning: {_sanitize_terminal_text(warning)}", err=True)
     except PivotIRError as exc:
         _fail(exc)
 
@@ -272,7 +312,7 @@ def case_validate(
                 f"proposals_reset={report.proposals_reset})"
             )
             for warning in report.warnings:
-                typer.echo(f"Warning: {warning}", err=True)
+                typer.echo(f"Warning: {_sanitize_terminal_text(warning)}", err=True)
     except PivotIRError as exc:
         _fail(exc)
 
@@ -700,5 +740,569 @@ def list_case_entities(
                     f"{_sanitize_terminal_text(item['value'])}  "
                     f"verdict={_sanitize_terminal_text(item['verdict'])}"
                 )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@case_app.command("policy")
+def case_policy(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    allow_hash_only_osint: Annotated[
+        bool | None,
+        typer.Option(
+            "--allow-hash-only-osint/--no-allow-hash-only-osint",
+            help="Allow hash-only external OSINT lookups (as HITL) under TLP:RED/AMBER+STRICT.",
+        ),
+    ] = None,
+    allow_external_uploads: Annotated[
+        bool | None,
+        typer.Option(
+            "--allow-external-uploads/--no-allow-external-uploads",
+            help="Degrade raw artifact uploads on AMBER/GREEN/CLEAR from DENY to HITL.",
+        ),
+    ] = None,
+    allow_tlp_red_cloud_llm: Annotated[
+        bool | None,
+        typer.Option(
+            "--allow-tlp-red-cloud-llm/--no-allow-tlp-red-cloud-llm",
+            help="Allow cloud LLM routing under TLP:RED when sanitization_enabled=True.",
+        ),
+    ] = None,
+    require_hitl_internal_query: Annotated[
+        bool | None,
+        typer.Option(
+            "--require-hitl-internal-query/--no-require-hitl-internal-query",
+            help="Require HITL approval for internal_query under TLP:AMBER+STRICT.",
+        ),
+    ] = None,
+    require_hitl_clear_osint: Annotated[
+        bool | None,
+        typer.Option(
+            "--require-hitl-clear-osint/--no-require-hitl-clear-osint",
+            help="Require HITL approval for external_osint under TLP:CLEAR.",
+        ),
+    ] = None,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """View or update per-case deterministic policy override flags."""
+    try:
+        patch: dict[str, bool] = {}
+        for key, val in (
+            ("allow_hash_only_osint", allow_hash_only_osint),
+            ("allow_external_uploads", allow_external_uploads),
+            ("allow_tlp_red_cloud_llm", allow_tlp_red_cloud_llm),
+            ("require_hitl_internal_query", require_hitl_internal_query),
+            ("require_hitl_clear_osint", require_hitl_clear_osint),
+        ):
+            if val is not None:
+                patch[key] = val
+
+        mgr = _manager()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            if patch:
+                updated_case = mgr.update_case_settings(handle, patch)
+            else:
+                updated_case = handle.case
+            policy_flags = CasePolicySettings.from_case_settings(updated_case.settings)
+            payload = {
+                "case_id": updated_case.id,
+                "tlp_level": updated_case.tlp_level.value,
+                "offline_only": updated_case.offline_only,
+                "sanitization_enabled": updated_case.sanitization_enabled,
+                "policy": policy_flags.model_dump(mode="json"),
+                "updated": bool(patch),
+            }
+        if as_json:
+            _emit_json(payload)
+        else:
+            typer.echo(
+                f"Case: {payload['case_id']}  TLP: {payload['tlp_level']}  "
+                f"offline_only={payload['offline_only']}  "
+                f"sanitization_enabled={payload['sanitization_enabled']}"
+            )
+            for key, val in policy_flags.model_dump(mode="json").items():
+                typer.echo(f"  {key}: {val}")
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@tools_app.command("list")
+def tools_list(
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """List loaded declarative CLI wrappers and their risk tiers."""
+    try:
+        config = load_global_config()
+        registry = PackLoader(config).load()
+        items = [
+            {
+                "name": w.name,
+                "version": w.version,
+                "binary": w.binary,
+                "risk_tier": w.risk_tier.value,
+                "uploads_raw_artifact": w.uploads_raw_artifact,
+                "output_normalizer": w.output_normalizer,
+                "schema_hash": w.schema_hash(),
+                "description": w.description,
+            }
+            for _k, w in sorted(registry.wrappers.items())
+        ]
+        if as_json:
+            _emit_json(items)
+        else:
+            if not items:
+                typer.echo("No CLI wrappers loaded.")
+                return
+            for item in items:
+                typer.echo(
+                    f"{_sanitize_terminal_text(item['name']):16s} "
+                    f"tier={_sanitize_terminal_text(item['risk_tier']):14s} "
+                    f"bin={_sanitize_terminal_text(item['binary'])}  "
+                    f"{_sanitize_terminal_text(item['description'])}"
+                )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@tools_app.command("run")
+def tools_run(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    wrapper_name: Annotated[str, typer.Argument(help="Loaded CLI wrapper name.")],
+    param: Annotated[
+        list[str] | None,
+        typer.Option("-p", "--param", help="Wrapper parameter binding KEY=VALUE."),
+    ] = None,
+    approval_id: Annotated[
+        str | None,
+        typer.Option("--approval-id", help="Single-use approved HITL approval ID."),
+    ] = None,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Execute a policy-gated declarative CLI wrapper and archive stdout."""
+    try:
+        bound_params = _parse_kv_params(param or [])
+        config = load_global_config()
+        registry = PackLoader(config).load()
+        wrapper = registry.wrappers.get(wrapper_name)
+        if wrapper is None:
+            raise ToolExecutionError(f"Unknown CLI wrapper: {wrapper_name!r}")
+        mgr = CaseManager(config)
+        runner = CLIWrapperRunner(config, ingestion_service=IngestionService())
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            pointer = runner.run(
+                handle,
+                wrapper,
+                bound_params,
+                approval_id=approval_id,
+            )
+        if as_json:
+            _emit_json(pointer.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"TOOL OK: {_sanitize_terminal_text(pointer.tool_name)}  "
+                f"artifact={pointer.artifact_id}  bytes={pointer.size_bytes}  "
+                f"truncated={pointer.output_truncated}"
+            )
+            if pointer.preview:
+                typer.echo(_sanitize_terminal_text(pointer.preview))
+    except ApprovalRequiredError as exc:
+        if as_json:
+            _emit_json(
+                {
+                    "status": RunStatus.AWAITING_APPROVAL.value,
+                    "approval_id": exc.approval_id,
+                    "message": str(exc),
+                }
+            )
+        else:
+            typer.echo(
+                f"APPROVAL REQUIRED: {exc.approval_id}  {_sanitize_terminal_text(exc)}",
+                err=True,
+            )
+        raise typer.Exit(code=2) from exc
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@packs_app.command("list")
+def packs_list(
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """List verified and loaded Pivot-IR Packs."""
+    try:
+        config = load_global_config()
+        registry = PackLoader(config).load()
+        items = [
+            {
+                "name": p.name,
+                "version": p.version,
+                "license": p.license,
+                "pack_hash": p.pack_hash,
+                "file_count": p.file_count,
+                "is_builtin": p.is_builtin,
+                "description": p.description,
+            }
+            for _k, p in sorted(registry.packs.items())
+        ]
+        if as_json:
+            _emit_json(items)
+        else:
+            for item in items:
+                origin = "builtin" if item["is_builtin"] else "user"
+                typer.echo(
+                    f"{_sanitize_terminal_text(item['name']):16s} "
+                    f"v{_sanitize_terminal_text(item['version']):8s} "
+                    f"({origin}, files={item['file_count']})  "
+                    f"{_sanitize_terminal_text(item['description'])}"
+                )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@packs_app.command("inspect")
+def packs_inspect(
+    pack_name: Annotated[str, typer.Argument(help="Loaded pack name (e.g., core).")],
+    skill: Annotated[
+        str | None,
+        typer.Option("--skill", help="Lazily load and display a skill body (SHA-256 verified)."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Inspect a loaded Pack's contents or lazily view a SHA-256-verified skill body."""
+    try:
+        config = load_global_config()
+        registry = PackLoader(config).load()
+        info = registry.packs.get(pack_name)
+        if info is None:
+            raise PackError(f"Unknown pack: {pack_name!r}")
+
+        if skill is not None:
+            doc = registry.load_skill_body(skill)
+            if doc.source_pack != pack_name:
+                raise PackError(
+                    f"Skill {skill!r} belongs to pack {doc.source_pack!r}, not {pack_name!r}."
+                )
+            payload: dict[str, Any] = doc.model_dump(mode="json")
+            payload["path"] = str(doc.path)
+            if as_json:
+                _emit_json(payload)
+            else:
+                typer.echo(
+                    f"Skill: {_sanitize_terminal_text(doc.name)} "
+                    f"(pack={_sanitize_terminal_text(doc.source_pack)}, sha256={doc.sha256[:12]})"
+                )
+                typer.echo(_sanitize_terminal_text(doc.body))
+            return
+
+        rules = sorted(r.name for r in registry.rules.values() if r.source_pack == pack_name)
+        agents = sorted(a.name for a in registry.agents.values() if a.source_pack == pack_name)
+        skills = sorted(s.name for s in registry.skills.values() if s.source_pack == pack_name)
+        hunts = sorted(registry.hunts.keys()) if info.is_builtin else []
+        wrappers = sorted(registry.wrappers.keys()) if info.is_builtin else []
+        pipelines = sorted(registry.pipelines.keys()) if info.is_builtin else []
+        pack_summary = {
+            "name": info.name,
+            "version": info.version,
+            "description": info.description,
+            "author": info.author,
+            "license": info.license,
+            "pack_hash": info.pack_hash,
+            "file_count": info.file_count,
+            "is_builtin": info.is_builtin,
+            "rules": rules,
+            "agents": agents,
+            "skills": skills,
+            "hunts": hunts,
+            "wrappers": wrappers,
+            "pipelines": pipelines,
+        }
+        if as_json:
+            _emit_json(pack_summary)
+        else:
+            typer.echo(
+                f"Pack: {_sanitize_terminal_text(info.name)} "
+                f"v{_sanitize_terminal_text(info.version)} "
+                f"(hash={info.pack_hash[:16]}...)"
+            )
+            typer.echo(f"  Rules: {', '.join(_sanitize_terminal_text(x) for x in rules) or '-'}")
+            typer.echo(f"  Agents: {', '.join(_sanitize_terminal_text(x) for x in agents) or '-'}")
+            typer.echo(f"  Skills: {', '.join(_sanitize_terminal_text(x) for x in skills) or '-'}")
+            if hunts:
+                typer.echo(
+                    "  Hunts: " + ", ".join(_sanitize_terminal_text(x) for x in hunts)
+                )
+            if wrappers:
+                typer.echo(
+                    "  Wrappers: " + ", ".join(_sanitize_terminal_text(x) for x in wrappers)
+                )
+            if pipelines:
+                typer.echo(
+                    "  Pipelines: " + ", ".join(_sanitize_terminal_text(x) for x in pipelines)
+                )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@pipeline_app.command("list")
+def pipeline_list(
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """List loaded zero-LLM deterministic YAML pipelines."""
+    try:
+        config = load_global_config()
+        registry = PackLoader(config).load()
+        items = [
+            {
+                "name": p.name,
+                "version": p.version,
+                "step_count": len(p.steps),
+                "content_sha256": p.content_sha256(),
+                "description": p.description,
+                "params": [ps.name for ps in p.params],
+            }
+            for _k, p in sorted(registry.pipelines.items())
+        ]
+        if as_json:
+            _emit_json(items)
+        else:
+            if not items:
+                typer.echo("No pipelines loaded.")
+                return
+            for item in items:
+                typer.echo(
+                    f"{_sanitize_terminal_text(item['name']):26s} "
+                    f"steps={item['step_count']}  "
+                    f"{_sanitize_terminal_text(item['description'])}"
+                )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@pipeline_app.command("run")
+def pipeline_run(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    pipeline_name: Annotated[
+        str | None,
+        typer.Argument(help="Pipeline name to execute (omit when using --resume)."),
+    ] = None,
+    param: Annotated[
+        list[str] | None,
+        typer.Option("-p", "--param", help="Pipeline parameter binding KEY=VALUE."),
+    ] = None,
+    resume_run_id: Annotated[
+        str | None,
+        typer.Option("--resume", help="Resume a paused AWAITING_APPROVAL pipeline run ID."),
+    ] = None,
+    approval_id: Annotated[
+        str | None,
+        typer.Option("--approval-id", help="Optional explicit approval ID when resuming."),
+    ] = None,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Execute or resume a zero-LLM deterministic YAML pipeline DAG."""
+    try:
+        config = load_global_config()
+        registry = PackLoader(config).load()
+        mgr = CaseManager(config)
+        runner = PipelineRunner(config, registry)
+        bound_params = _parse_kv_params(param or [])
+
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            if resume_run_id is not None:
+                result = runner.resume(handle, resume_run_id, approval_id=approval_id)
+            else:
+                if not pipeline_name:
+                    raise PipelineError("Specify a pipeline name or --resume <run-id>.")
+                result = runner.run(handle, pipeline_name, bound_params)
+
+        if as_json:
+            _emit_json(result.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"PIPELINE {_sanitize_terminal_text(result.run.status.value.upper())}: "
+                f"{result.run.id} ({_sanitize_terminal_text(result.run.pipeline_name)})"
+            )
+            for step in result.steps:
+                extra = f" approval={step.approval_id}" if step.approval_id else ""
+                typer.echo(
+                    f"  - {_sanitize_terminal_text(step.step_id)} "
+                    f"[{_sanitize_terminal_text(step.kind)}]: "
+                    f"{_sanitize_terminal_text(step.status)}{extra}"
+                )
+        if result.pending_approval_id is not None:
+            raise typer.Exit(code=2)
+    except ApprovalRequiredError as exc:
+        if as_json:
+            _emit_json(
+                {
+                    "status": RunStatus.AWAITING_APPROVAL.value,
+                    "approval_id": exc.approval_id,
+                    "message": str(exc),
+                }
+            )
+        else:
+            typer.echo(
+                f"APPROVAL REQUIRED: {exc.approval_id}  {_sanitize_terminal_text(exc)}",
+                err=True,
+            )
+        raise typer.Exit(code=2) from exc
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@approvals_app.command("list")
+def approvals_list(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    status: Annotated[
+        ApprovalStatus | None,
+        typer.Option("--status", help="Filter approvals by lifecycle status."),
+    ] = None,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """List HITL approval requests for a case."""
+    try:
+        mgr = _manager()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            approvals = handle.repo.list_approvals(handle.case.id, status=status)
+        if as_json:
+            _emit_json([a.model_dump(mode="json") for a in approvals])
+        else:
+            if not approvals:
+                typer.echo("No approvals found.")
+                return
+            for a in approvals:
+                typer.echo(
+                    f"{a.id}  status={_sanitize_terminal_text(a.status.value):10s} "
+                    f"tool={_sanitize_terminal_text(a.tool_name)}  "
+                    f"tier={_sanitize_terminal_text(a.risk_tier.value)}"
+                )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@approvals_app.command("approve")
+def approvals_approve(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    approval_id: Annotated[str, typer.Argument(help="Pending approval ID to approve.")],
+    by: Annotated[str, typer.Option("--by", help="Analyst actor identifier.")] = "analyst",
+    args_json: Annotated[
+        str | None,
+        typer.Option("--args-json", help="Optional edited arguments as a JSON object."),
+    ] = None,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Approve a pending HITL request (optionally supplying edited JSON args)."""
+    try:
+        edited_args: dict[str, Any] | None = None
+        if args_json is not None:
+            try:
+                parsed = json.loads(args_json)
+            except json.JSONDecodeError as exc:
+                raise PolicyDeniedError(f"Invalid --args-json payload: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise PolicyDeniedError(
+                    f"--args-json must be a JSON object, got {type(parsed).__name__}."
+                )
+            edited_args = parsed
+
+        mgr = _manager()
+        policy = PolicyEngine()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            decided = policy.approve(
+                handle,
+                approval_id,
+                decided_by=by,
+                edited_args=edited_args,
+            )
+        if as_json:
+            _emit_json(decided.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"APPROVED ({_sanitize_terminal_text(decided.status.value)}): "
+                f"{decided.id} tool={_sanitize_terminal_text(decided.tool_name)}"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@approvals_app.command("deny")
+def approvals_deny(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    approval_id: Annotated[str, typer.Argument(help="Pending approval ID to deny.")],
+    by: Annotated[str, typer.Option("--by", help="Analyst actor identifier.")] = "analyst",
+    reason: Annotated[str, typer.Option("--reason", help="Optional denial reason.")] = "",
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Deny a pending HITL request and cancel any linked awaiting pipeline run."""
+    try:
+        mgr = _manager()
+        policy = PolicyEngine()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            decided = policy.deny(
+                handle,
+                approval_id,
+                decided_by=by,
+                reason=reason,
+            )
+        if as_json:
+            _emit_json(decided.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"DENIED: {decided.id} tool={_sanitize_terminal_text(decided.tool_name)}"
+            )
     except PivotIRError as exc:
         _fail(exc)

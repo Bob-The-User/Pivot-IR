@@ -27,6 +27,8 @@ class GlobalConfig(StrictModel):
     config_dir: Path
     cases_dir: Path = Path("./cases")
     runtime_dir: Path
+    data_dir: Path = Field(default_factory=lambda: _default_data_dir())
+    binary_checksums: dict[str, str] = Field(default_factory=dict)
     max_artifact_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
     default_tlp: TLPLevel = TLPLevel.AMBER
     default_offline_only: bool = False
@@ -82,10 +84,21 @@ def _default_runtime_dir(config_dir: Path) -> Path:
     return config_dir / "run"
 
 
+def _default_data_dir() -> Path:
+    env_dir = os.environ.get("PIVOT_DATA_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    if xdg_data:
+        return Path(xdg_data).expanduser() / "pivot-ir"
+    return Path.home() / ".local" / "share" / "pivot-ir"
+
+
 def load_global_config(config_path: Path | None = None) -> GlobalConfig:
     """Load `GlobalConfig` from optional `pivot.yaml` and environment overrides."""
     config_dir = _default_config_dir()
     runtime_dir = _default_runtime_dir(config_dir)
+    data_dir = _default_data_dir()
     cases_dir_env = os.environ.get("PIVOT_CASES_DIR")
 
     yaml_path = config_path.expanduser() if config_path is not None else (config_dir / "pivot.yaml")
@@ -106,6 +119,7 @@ def load_global_config(config_path: Path | None = None) -> GlobalConfig:
         "config_dir": config_dir,
         "cases_dir": Path("./cases"),
         "runtime_dir": runtime_dir,
+        "data_dir": data_dir,
     }
     merged.update(raw_data)
 
@@ -116,5 +130,9 @@ def load_global_config(config_path: Path | None = None) -> GlobalConfig:
         merged["cases_dir"] = Path(cases_dir_env).expanduser()
     if os.environ.get("XDG_RUNTIME_DIR") and "runtime_dir" not in raw_data:
         merged["runtime_dir"] = runtime_dir
+    if os.environ.get("PIVOT_DATA_DIR") or (
+        os.environ.get("XDG_DATA_HOME") and "data_dir" not in raw_data
+    ):
+        merged["data_dir"] = data_dir
 
     return GlobalConfig.model_validate(merged)

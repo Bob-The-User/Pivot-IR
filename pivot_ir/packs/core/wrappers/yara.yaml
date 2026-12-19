@@ -1,0 +1,35 @@
+name: yara
+version: "1.0"
+description: Scan a sealed case artifact against a local regular-file YARA rule file.
+binary: yara
+risk_tier: local_sandbox
+uploads_raw_artifact: false
+timeout_seconds: 60.0
+max_output_bytes: 8388608
+expected_exit_codes:
+  - 0
+  - 1
+output_filename_ext: .txt
+params:
+  - name: rules_path
+    type: path
+    required: true
+    description: Local regular-file path to the YARA ruleset (non-symlink).
+  - name: artifact_id
+    type: artifact_path
+    required: true
+    description: Case artifact ID to scan.
+  - name: print_strings
+    type: bool
+    required: false
+    default: false
+    description: Include matched string offsets in output (-s).
+args:
+  - kind: bool_flag
+    flag: -s
+    param: print_strings
+  - kind: end_of_options
+  - kind: param
+    param: rules_path
+  - kind: param
+    param: artifact_id

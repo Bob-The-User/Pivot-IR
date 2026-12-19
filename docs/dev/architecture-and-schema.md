@@ -1,6 +1,6 @@
-# Pivot-IR Architecture & Canonical Schema (Phase 1–2)
+# Pivot-IR Architecture & Canonical Schema (Phase 1–3)
 
-This document specifies the core storage, provenance, validation, secret isolation, deterministic ingestion, and AST-sandboxed DuckDB SQL hunting architecture implemented under `pivot_ir/core/`, `pivot_ir/ingest/`, and `pivot_ir/cli/`.
+This document specifies the core storage, provenance, validation, secret isolation, deterministic ingestion, AST-sandboxed DuckDB SQL hunting, policy engine, CLI wrapper sandbox, SHA-256-pinned pack loader, and zero-LLM pipeline architecture implemented under `pivot_ir/`.
 
 ---
 
@@ -11,7 +11,7 @@ This document specifies the core storage, provenance, validation, secret isolati
 - **`CaseRepository`** (`pivot_ir/core/sqlite_store.py` → `SQLiteCaseRepository`): Thread-safe SQLite WAL persistence (`check_same_thread=False` guarded by `threading.RLock`, `isolation_level=None` with explicit `BEGIN IMMEDIATE` transactions).
 - **`TimelineStore`** (`pivot_ir/core/duckdb_store.py` → `DuckDBTimelineStore`): Serialized-writer DuckDB analytics store (`threading.RLock` for DDL/DML writes, per-query `cursor()` for reads, hardened `HARDENED_DUCKDB_CONFIG`).
 - **`SecretStore`** (`pivot_ir/core/secrets.py` → `KeyringSecretStore`, `EncryptedVaultSecretStore`, plus `register_secret_backend()`): Credential isolation strictly outside `cases/<case-id>/`.
-- **`ExecutionBackend`** (`pivot_ir/core/protocols.py`): Subprocess wrapper contract (implemented in Phase 3).
+- **`ExecutionBackend`** (`pivot_ir/integrations/cli_wrapper.py` → `SubprocessBackend`): Process-group isolated `shell=False` subprocess execution with scrubbed environment dicts, timeout, and output byte caps.
 
 ---
 
@@ -42,6 +42,10 @@ Structured hashes use `sha256_tuple(domain_tag, *parts)`, serializing `[domain_t
 | `"event"` | `event_id` | `(case_id, artifact_sha256, source_type, str(raw_offset))` |
 | `"audit_genesis"` | `audit_genesis_hash` | `(case_id, case_created_at_iso)` |
 | `"audit_entry"` | `audit_entry_hash` | `(prev_hash, str(seq), case_id, timestamp_utc_iso, actor_id, action_type, tool_name or "", risk_tier or "", policy_decision or "", payload_json)` |
+| `"edge"` | `deterministic_edge_id` | `(case_id, source_entity_id, relation_type, target_entity_id, supporting_event_id or "", supporting_artifact_id or "")` |
+| `"pack_manifest"` | `verify_pack_manifest` | `(manifest.name, manifest.version, canonical_json(manifest.files))` |
+| `"wrapper_schema"` | `CLIWrapperDefinition.schema_hash` | `(canonical_json(wrapper.model_dump(mode="json")),)` |
+| `"pipeline_def"` | `PipelineDefinition.content_sha256` | `(canonical_json(pipeline.model_dump(mode="json")),)` |
 
 `canonicalize(kind, raw_value)` preserves trimmed `display_value`, applies `refang()` only to network/email kinds (`ipv4`, `ipv6`, `domain`, `url`, `email`), rejects leading-zero octal IPv4 octets, unwraps IPv4-mapped IPv6 to `ipv4`, normalizes IDNA UTS-46 domains to Punycode lowercase, preserves exact case in `url` `userinfo`/`path`/`query`/`fragment` and `unix_path`, preserves UNC `\\` prefixes on `win_path`, expands Windows registry hives (`HKLM` → `hkey_local_machine`, etc.), and validates `md5`/`sha1`/`sha256`/`cve`/`mitre_attack`.
 
@@ -101,7 +105,17 @@ Opened strictly with `HARDENED_DUCKDB_CONFIG`:
 
 ---
 
+## 8. Policy Engine, CLI Sandbox, Pack Loader & Pipelines (Phase 3)
+
+- **Policy Engine & HITL State Machine (`pivot_ir/policy/engine.py`):** Evaluates the deterministic FIRST TLP 2.0 × Risk-Tier × `offline_only` matrix with pre-gates (cloud LLM `TLP:RED` + `sanitization_enabled`, raw artifact upload guard, unclassified fail-closed to `external_osint`, strict boolean `CasePolicySettings`). `enforce()` enforces bidirectional `pipeline_run_id`/`agent_run_id` origin binding, `tool_schema_hash` rug-pull protection, argument binding, and single-use `approval_consumed` anti-replay via `audit_log`; `deny()` automatically cancels awaiting linked `pipeline_runs`.
+- **`SubprocessBackend` & Declarative CLI Wrappers (`pivot_ir/integrations/cli_wrapper.py`):** `shell=False`, `start_new_session=True`, process-group `SIGKILL` on timeout/byte cap, scrubbed 5-key allowlist `env`, Leading-Dash Guard, `vault.enc`/`runtime_dir` blocklist, 3-tier binary resolution (Pixi → SHA-256-verified non-world-writable `<data_dir>/bin/` → sanitized `PATH`), and Pointer-First `ToolOutputPointer` archival (`4 KiB` UTF-8 preview cap).
+- **SHA-256-Pinned Pack Loader & Core Pack (`pivot_ir/packs/`):** Enforces `os.lstat` non-symlink confinement, `1 MiB` file caps, exact `pack.yaml` SHA-256 pins (failing closed on unpinned files and `"core"` spoofing), untrusted `cases/<case-id>/` hard-block, lazy frontmatter-only `SKILL.md` indexing (`load_skill_body()` re-verifies SHA-256), and ships the built-in Core Pack (`pivot_ir/packs/core/`, including `tshark.yaml` with `-n` DNS-disabled).
+- **Zero-LLM Deterministic Pipelines (`pivot_ir/pipelines/`):** Validates DAG acyclicity via deterministic Kahn topological sort, resolves only `${params.<name>}` and transitive-ancestor `${steps.<id>.<field>}` placeholders (zero `eval`/`jinja2`, preserving scalar types), persists `pipeline_runs` before policy evaluation, and verifies `pipeline_sha256` on `resume()`.
+
+---
+
 ## Change Log
 
 - **Phase 1 (2026-12-12 — Validated):** Initialized repository foundation, canonical Pydantic v2 models, `sha256_tuple` & `canonicalize.py`, dual-store SQLite/DuckDB persistence (`v1`), `ArtifactManager`, `AuditLogger`, 4-stage `CaseValidator`, `KeyringSecretStore` & Argon2id/AES-256-GCM `EncryptedVaultSecretStore`, `CaseManager`, and Typer CLI (`init`, `case`, `secret`, `audit`). Verified with `pixi run test` (`34 passed`), PEP 621 clean `uv` venv (`34 passed`), `pixi run lint` (`ruff` 0 errors, `mypy --strict` 0 errors across 16 source files), 10 hostile trap probes, and 8 CLI manual checks.
 - **Phase 2 (2026-12-17 — Validated):** Resolved Phase 1 carryover hardening (`FIND-P1-01`, `02`, `04`, `05`, `06`), implemented two-layer DuckDB SQL sandbox & parameterized hunt runner (`sql_sandbox.py`), streaming gzip-bomb/line/XXE/ReDoS parser defenses, YAML mapping normalizer, 6 deterministic normalizers (`evtx`, `jsonl`, `csv_tsv`, `syslog_cef`, `cloudtrail`, `text_eml`), `IOCExtractor`, 7-step crash-safe `IngestionService`, CLI commands (`ingest`, `reindex`, `skew`, `query`, `entities` with terminal control-sequence sanitization), and Phase 2 user/dev docs. Verified with `pixi run test` (`80 passed`), isolated PEP 621 `uv` venv (`80 passed`, 0 GPL/AGPL deps across 42 distributions), `pixi run lint` (`ruff` 0 errors, `mypy --strict` 0 errors across 30 source files), 10/10 hostile trap probes, and 8/8 CLI manual checks.
+- **Phase 3 (2026-12-18 — Validated):** Resolved all 6 carryover findings (`FIND-P1-03`, `FIND-P2-01`–`05`), implemented `PolicyEngine` + persistent HITL approval state machine, `SubprocessBackend` + declarative YAML CLI wrappers + 3-tier binary resolution + Pointer-First archival, SHA-256-pinned `PackLoader` + lazy `SKILL.md` indexing + built-in Core Pack (`14` pinned files + `pack.yaml`), deterministic Kahn-sorted `PipelineDefinition` / `PipelineRunner` (`resume()` integrity check), Typer CLI commands (`case policy`, `tools`, `packs`, `pipeline`, `approvals`), and Phase 3 user/dev docs + `pack-and-pipeline-authoring` skill. Verified with `pixi run test -v` (`180 passed`), `pixi run lint` (`ruff` 0 errors, `mypy --strict` 0 errors across 40 source files), offline PEP 621 wheel build (`15/15` Core Pack files, `179/180` pytest — `FIND-P3-03` cwd path, `0` GPL/AGPL deps across 43 Pixi / 35 wheel distributions), `29/29` hostile runtime probe assertions, and `8/8` manual CLI checks.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,14 @@ from pivot_ir.core.canonicalize import audit_genesis_hash
 from pivot_ir.core.case_validator import CaseValidator
 from pivot_ir.core.config import GlobalConfig
 from pivot_ir.core.duckdb_store import DuckDBTimelineStore
-from pivot_ir.core.errors import AuditVerificationError, CaseIntegrityError, CaseNotFoundError
+from pivot_ir.core.errors import (
+    AuditVerificationError,
+    CaseIntegrityError,
+    CaseNotFoundError,
+    PolicyDeniedError,
+)
 from pivot_ir.core.models import (
+    POLICY_BOOL_SETTING_KEYS,
     AuditVerificationResult,
     Case,
     CaseManifest,
@@ -322,6 +329,53 @@ class CaseManager:
                 "created_at": format_utc_iso(handle.case.created_at),
                 "updated_at": format_utc_iso(handle.case.updated_at),
             }
+
+    def update_case_settings(
+        self,
+        handle: CaseHandle,
+        settings_patch: Mapping[str, Any],
+        *,
+        actor_id: str = "analyst",
+    ) -> Case:
+        """Validate and dual-write case policy settings to SQLite, manifest, and audit."""
+        for key, value in settings_patch.items():
+            if key in POLICY_BOOL_SETTING_KEYS and type(value) is not bool:
+                raise PolicyDeniedError(
+                    f"Policy setting {key!r} must be a strict boolean, got {type(value).__name__}."
+                )
+
+        old_settings = dict(handle.case.settings)
+        new_settings = dict(old_settings)
+        changed: dict[str, dict[str, Any]] = {}
+        for key, value in settings_patch.items():
+            if old_settings.get(key) != value or key not in old_settings:
+                changed[key] = {"old": old_settings.get(key), "new": value}
+            new_settings[key] = value
+
+        for key in POLICY_BOOL_SETTING_KEYS:
+            if key in new_settings and type(new_settings[key]) is not bool:
+                raise PolicyDeniedError(
+                    f"Existing policy setting {key!r} must be a strict boolean, "
+                    f"got {type(new_settings[key]).__name__}."
+                )
+
+        updated_case = handle.repo.update_case_settings(handle.case.id, new_settings)
+        updated_manifest = handle.manifest.model_copy(
+            update={
+                "settings": dict(updated_case.settings),
+                "updated_at": updated_case.updated_at,
+            }
+        )
+        write_case_manifest_atomic(handle.case_dir, updated_manifest)
+        handle.audit.append(
+            handle.case.id,
+            actor_id,
+            "case_settings_updated",
+            payload={"changed": changed},
+        )
+        handle.case = updated_case
+        handle.manifest = load_case_manifest(handle.case_dir)
+        return updated_case
 
     def validate_case(
         self,

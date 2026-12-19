@@ -45,7 +45,8 @@ _FORBIDDEN_CTE_NAME_RE: Final[re.Pattern[str]] = re.compile(
 _FORBIDDEN_FUNC_RE: Final[re.Pattern[str]] = re.compile(
     r"^(?:read_|parquet_|csv_|sqlite_|postgres_|mysql_|iceberg_|delta_|excel_|"
     r"st_read|duckdb_|pragma_|pg_|http|glob$|getenv$|current_setting$|"
-    r"current_database$|current_schema$|version$|query$|query_table$|sniff_csv$|"
+    r"current_database$|current_schema$|current_catalog$|current_schemas$|"
+    r"version$|query$|query_table$|sniff_csv$|write_log$|sleep_ms$|"
     r"txid_|setseed$|checkpoint$|force_checkpoint$|enable_|disable_|"
     r"json_(?:execute|deserialize|serialize))"
 )

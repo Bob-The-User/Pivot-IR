@@ -65,3 +65,34 @@ class SQLSandboxError(PivotIRError):
 
 class QueryTimeoutError(SQLSandboxError):
     """Raised when a sandboxed DuckDB query exceeds its execution timeout."""
+
+
+class PolicyDeniedError(PivotIRError):
+    """Raised when the deterministic policy engine denies an action or approval replay."""
+
+
+class ApprovalRequiredError(PivotIRError):
+    """Raised when an action requires persistent human-in-the-loop (HITL) approval."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        approval_id: str,
+        approval: object | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.approval_id = approval_id
+        self.approval = approval
+
+
+class ToolExecutionError(PivotIRError):
+    """Raised when a CLI wrapper validation, binary resolution, or subprocess execution fails."""
+
+
+class PackError(PivotIRError):
+    """Raised when a pack or skill fails confinement, pinning, or schema validation."""
+
+
+class PipelineError(PivotIRError):
+    """Raised when a deterministic pipeline definition, template, or execution fails."""

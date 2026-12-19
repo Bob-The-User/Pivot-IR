@@ -19,10 +19,13 @@ def tmp_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GlobalConfig:
     config_dir.mkdir(mode=0o700)
     runtime_dir = tmp_path / "runtime"
     runtime_dir.mkdir(mode=0o700)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
     cases_dir = tmp_path / "cases"
     cases_dir.mkdir()
 
     monkeypatch.setenv("PIVOT_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("PIVOT_DATA_DIR", str(data_dir))
     monkeypatch.setenv("PIVOT_CASES_DIR", str(cases_dir))
     monkeypatch.delenv("PIVOT_VAULT_PASSPHRASE_FD", raising=False)
 
@@ -30,6 +33,7 @@ def tmp_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GlobalConfig:
         config_dir=config_dir,
         cases_dir=cases_dir,
         runtime_dir=runtime_dir,
+        data_dir=data_dir,
         secrets=SecretsConfig(backend="vault", vault_path=config_dir / "vault.enc"),
     )
 
