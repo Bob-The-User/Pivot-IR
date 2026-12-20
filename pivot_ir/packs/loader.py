@@ -18,6 +18,7 @@ from pivot_ir.core.canonicalize import canonical_json, sha256_tuple
 from pivot_ir.core.config import GlobalConfig
 from pivot_ir.core.errors import (
     CaseIntegrityError,
+    IngestionError,
     PackError,
     PipelineError,
     SQLSandboxError,
@@ -26,6 +27,10 @@ from pivot_ir.core.errors import (
 from pivot_ir.core.models import RiskTier, SQLHuntDefinition
 from pivot_ir.core.sql_sandbox import parse_sql_hunt_file, validate_hunt_sql
 from pivot_ir.core.sqlite_store import validate_confined_relpath
+from pivot_ir.ingest.mapping_normalizer import (
+    DeclarativeMappingNormalizer,
+    load_mapping_normalizer,
+)
 from pivot_ir.integrations.cli_wrapper import CLIWrapperDefinition, load_cli_wrapper_file
 from pivot_ir.packs.schemas import (
     AgentDefinition,
@@ -44,6 +49,7 @@ PACK_SUBDIRS: Final[tuple[str, ...]] = (
     "pipelines",
     "hunts",
     "wrappers",
+    "normalizers",
 )
 _MAX_PACK_FILE_BYTES: Final[int] = 1_048_576
 BUILTIN_CORE_PACK_DIR: Final[Path] = Path(__file__).resolve().parent / "core"
@@ -113,12 +119,13 @@ def _assert_not_untrusted_case_dir(pack_dir: Path, config: GlobalConfig) -> None
         raise PackError(
             f"Refusing to load untrusted pack from inside cases directory: {pack_dir}"
         )
-    for marker in ("case.json", "case.db"):
-        marker_path = pack_dir / marker
-        if marker_path.exists() or marker_path.is_symlink():
-            raise PackError(
-                f"Refusing to load pack from directory containing {marker}: {pack_dir}"
-            )
+    for ancestor in (resolved, *resolved.parents):
+        for marker in ("case.json", "case.db"):
+            marker_path = ancestor / marker
+            if marker_path.exists() or marker_path.is_symlink():
+                raise PackError(
+                    f"Refusing to load pack nested under directory containing {marker}: {ancestor}"
+                )
 
 
 def compute_pack_files_manifest(pack_dir: Path) -> dict[str, str]:
@@ -261,8 +268,13 @@ class PackRegistry:
     agents: dict[str, AgentDefinition] = field(default_factory=dict)
     skills: dict[str, SkillIndexEntry] = field(default_factory=dict)
     hunts: dict[str, SQLHuntDefinition] = field(default_factory=dict)
+    hunt_sources: dict[str, str] = field(default_factory=dict)
     wrappers: dict[str, CLIWrapperDefinition] = field(default_factory=dict)
+    wrapper_sources: dict[str, str] = field(default_factory=dict)
     pipelines: dict[str, PipelineDefinition] = field(default_factory=dict)
+    pipeline_sources: dict[str, str] = field(default_factory=dict)
+    normalizers: dict[str, DeclarativeMappingNormalizer] = field(default_factory=dict)
+    normalizer_sources: dict[str, str] = field(default_factory=dict)
 
     def load_skill_body(self, name: str) -> SkillDocument:
         """Re-verify SHA-256 on disk and lazily load the Markdown body for a skill."""
@@ -500,6 +512,7 @@ class PackLoader:
             except SQLSandboxError as exc:
                 raise PackError(f"Invalid SQL hunt {file_path}: {exc}") from exc
             registry.hunts[hunt.name] = hunt
+            registry.hunt_sources[hunt.name] = source_pack
 
         elif category == "wrappers" and suffix in {".yaml", ".yml"}:
             try:
@@ -507,6 +520,7 @@ class PackLoader:
             except ToolExecutionError as exc:
                 raise PackError(f"Invalid CLI wrapper {file_path}: {exc}") from exc
             registry.wrappers[wrapper.name] = wrapper
+            registry.wrapper_sources[wrapper.name] = source_pack
 
         elif category == "pipelines" and suffix in {".yaml", ".yml"}:
             try:
@@ -514,3 +528,12 @@ class PackLoader:
             except PipelineError as exc:
                 raise PackError(f"Invalid pipeline definition {file_path}: {exc}") from exc
             registry.pipelines[pipeline.name] = pipeline
+            registry.pipeline_sources[pipeline.name] = source_pack
+
+        elif category == "normalizers" and suffix in {".yaml", ".yml"}:
+            try:
+                norm = load_mapping_normalizer(file_path)
+            except IngestionError as exc:
+                raise PackError(f"Invalid mapping normalizer {file_path}: {exc}") from exc
+            registry.normalizers[norm.name] = norm
+            registry.normalizer_sources[norm.name] = source_pack

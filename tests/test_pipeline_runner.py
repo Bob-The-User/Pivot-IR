@@ -24,7 +24,7 @@ from pivot_ir.pipelines.runner import PipelineRunner
 from pivot_ir.pipelines.schema import PipelineDefinition
 from pivot_ir.policy.engine import PolicyEngine
 
-SAMPLE_JSONL = Path("tests/fixtures/sample.jsonl")
+SAMPLE_JSONL = Path(__file__).resolve().parent / "fixtures" / "sample.jsonl"
 
 
 def _install_fake_strings_binary(config: GlobalConfig) -> Path:

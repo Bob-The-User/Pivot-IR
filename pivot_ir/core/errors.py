@@ -96,3 +96,15 @@ class PackError(PivotIRError):
 
 class PipelineError(PivotIRError):
     """Raised when a deterministic pipeline definition, template, or execution fails."""
+
+
+class LLMError(PivotIRError):
+    """Raised when outbound LLM validation, routing, authentication, or response parsing fails."""
+
+
+class AgentRuntimeError(PivotIRError):
+    """Raised when multi-agent runtime execution, checkpointing, or pack pinning fails."""
+
+
+class CrystallizationError(PivotIRError):
+    """Raised when workflow proposal staging, validation, or promotion fails."""

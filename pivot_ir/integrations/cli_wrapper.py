@@ -745,6 +745,25 @@ class CLIWrapperRunner:
         schema_hash = wrapper.schema_hash()
         tool_name = f"cli__{wrapper.name}"
 
+        def _validate_effective(eff_args: dict[str, Any]) -> None:
+            try:
+                validate_wrapper_params(wrapper, eff_args, handle, self._config)
+            except ToolExecutionError as exc:
+                handle.audit.append(
+                    handle.case.id,
+                    actor_id,
+                    "cli_wrapper_rejected",
+                    tool_name=tool_name,
+                    risk_tier=wrapper.risk_tier,
+                    payload={
+                        "wrapper": wrapper.name,
+                        "approval_id": approval_id,
+                        "reason": str(exc),
+                    },
+                )
+                handle.manifest = load_case_manifest(handle.case_dir)
+                raise
+
         enforcement = self._policy.enforce(
             handle,
             PolicyRequest(
@@ -758,6 +777,7 @@ class CLIWrapperRunner:
                 actor_id=actor_id,
             ),
             approval_id=approval_id,
+            validate_effective_args=_validate_effective,
         )
 
         # Re-validate edited arguments strictly before building argv.

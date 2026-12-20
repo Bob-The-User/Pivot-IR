@@ -17,7 +17,7 @@ from pivot_ir.core.canonicalize import (
     audit_genesis_hash,
     canonical_json,
 )
-from pivot_ir.core.errors import AuditVerificationError, CaseNotFoundError
+from pivot_ir.core.errors import AuditVerificationError, CaseNotFoundError, PolicyDeniedError
 from pivot_ir.core.models import (
     AuditEntry,
     AuditVerificationResult,
@@ -203,6 +203,116 @@ class AuditLogger:
             tool_name=tool_name,
             risk_tier=risk_tier,
             policy_decision=policy_decision,
+            payload=payload_dict,
+            prev_hash=prev_hash,
+            entry_hash=e_hash,
+        )
+
+    def consume_approval_once(
+        self,
+        case_id: str,
+        actor_id: str,
+        approval_id: str,
+        *,
+        tool_name: str,
+        risk_tier: RiskTier,
+        payload: dict[str, Any],
+    ) -> AuditEntry:
+        """Atomically check anti-replay and append `approval_consumed` in one transaction."""
+        payload_dict = dict(payload)
+        payload_dict["approval_id"] = approval_id
+        p_json = canonical_json(payload_dict)
+        now = utc_now()
+        now_iso = format_utc_iso(now)
+
+        with self._repo.transaction() as conn:
+            existing = conn.execute(
+                """
+                SELECT seq FROM audit_log
+                WHERE case_id = ?
+                  AND action_type = 'approval_consumed'
+                  AND json_extract(payload_json, '$.approval_id') = ?
+                LIMIT 1
+                """,
+                (case_id, approval_id),
+            ).fetchone()
+            if existing is not None:
+                raise PolicyDeniedError(f"Approval {approval_id} has already been consumed.")
+
+            case_row = conn.execute(
+                "SELECT created_at FROM cases WHERE id = ?",
+                (case_id,),
+            ).fetchone()
+            if case_row is None:
+                raise CaseNotFoundError(f"Case not found: {case_id}")
+
+            last_row = conn.execute(
+                "SELECT seq, entry_hash FROM audit_log WHERE case_id = ? ORDER BY seq DESC LIMIT 1",
+                (case_id,),
+            ).fetchone()
+
+            if last_row is None:
+                seq = 1
+                case_created_iso = format_utc_iso(parse_utc_iso(str(case_row["created_at"])))
+                prev_hash = audit_genesis_hash(case_id, case_created_iso)
+            else:
+                seq = int(last_row["seq"]) + 1
+                prev_hash = str(last_row["entry_hash"])
+
+            e_hash = audit_entry_hash(
+                prev_hash,
+                seq,
+                case_id,
+                now_iso,
+                actor_id,
+                "approval_consumed",
+                tool_name,
+                risk_tier.value,
+                PolicyDecision.ALLOW.value,
+                p_json,
+            )
+
+            conn.execute(
+                """
+                INSERT INTO audit_log (
+                    seq, case_id, timestamp_utc, actor_id, action_type,
+                    tool_name, risk_tier, policy_decision, payload_json, prev_hash, entry_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    seq,
+                    case_id,
+                    now_iso,
+                    actor_id,
+                    "approval_consumed",
+                    tool_name,
+                    risk_tier.value,
+                    PolicyDecision.ALLOW.value,
+                    p_json,
+                    prev_hash,
+                    e_hash,
+                ),
+            )
+
+            manifest = load_case_manifest(self._case_dir)
+            updated_manifest = manifest.model_copy(
+                update={
+                    "audit_head_seq": seq,
+                    "audit_head_hash": e_hash,
+                    "updated_at": now,
+                }
+            )
+            write_case_manifest_atomic(self._case_dir, updated_manifest)
+
+        return AuditEntry(
+            seq=seq,
+            case_id=case_id,
+            timestamp_utc=now,
+            actor_id=actor_id,
+            action_type="approval_consumed",
+            tool_name=tool_name,
+            risk_tier=risk_tier,
+            policy_decision=PolicyDecision.ALLOW,
             payload=payload_dict,
             prev_hash=prev_hash,
             entry_hash=e_hash,

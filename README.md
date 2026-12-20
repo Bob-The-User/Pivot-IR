@@ -2,7 +2,7 @@
 
 **Pivot-IR** is a local-first Digital Forensics & Incident Response (DFIR) and Threat Hunting workbench designed around deterministic ingestion, cryptographic provenance, portable case bundles, and fail-closed security boundaries.
 
-> **Current Milestone:** Phase 3 — Policy Engine, CLI Wrappers, Pack Loader & Zero-LLM Deterministic Pipelines.
+> **Current Milestone:** Phase 4 — Guardrailed Agentic Runtime, Sanitizer & Quarantined Workflow Crystallization.
 
 ## Core Design Principles
 
@@ -63,18 +63,27 @@ pixi run pivot tools list
 pixi run pivot pipeline list
 pixi run pivot pipeline run <case-id> ingest_and_triage -p source_path=/path/to/events.jsonl
 pixi run pivot approvals list <case-id> --status pending
+
+# Guardrailed agentic hunts and quarantined workflow crystallization
+pixi run pivot hunt <case-id> "Triage suspicious PowerShell activity" --agent lead-investigator
+pixi run pivot proposals analyze <case-id>
+pixi run pivot proposals list <case-id>
+pixi run pivot proposals diff <case-id> <proposal-id> --pack crystallized
+pixi run pivot proposals promote <case-id> <proposal-id> --pack crystallized --by analyst
 ```
 
-See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md), [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md), and [Policy, CLI Wrappers & Pipelines](docs/user/policy-and-pipelines.md) for full CLI flags, environment variables, and hunt syntax.
+See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md), [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md), [Policy, CLI Wrappers & Pipelines](docs/user/policy-and-pipelines.md), and [Agentic Hunts & Workflow Crystallization](docs/user/agent-hunts-and-crystallization.md) for full CLI flags, environment variables, and hunt syntax.
 
 ## Documentation
 
 - **User Guide (Setup & Secrets):** [docs/user/quickstart-and-secrets.md](docs/user/quickstart-and-secrets.md)
 - **User Guide (Ingestion & SQL Hunting):** [docs/user/ingestion-and-hunting.md](docs/user/ingestion-and-hunting.md)
 - **User Guide (Policy, Wrappers & Pipelines):** [docs/user/policy-and-pipelines.md](docs/user/policy-and-pipelines.md)
+- **User Guide (Agentic Hunts & Crystallization):** [docs/user/agent-hunts-and-crystallization.md](docs/user/agent-hunts-and-crystallization.md)
 - **Developer Architecture & Schema:** [docs/dev/architecture-and-schema.md](docs/dev/architecture-and-schema.md)
 - **Developer Guide (Writing Normalizers):** [docs/dev/writing-normalizers.md](docs/dev/writing-normalizers.md)
 - **Developer Guide (Writing Packs & Skills):** [docs/dev/writing-packs-and-skills.md](docs/dev/writing-packs-and-skills.md)
+- **Developer Guide (Runtime & Crystallization):** [docs/dev/runtime-and-crystallization.md](docs/dev/runtime-and-crystallization.md)
 - **Contributing & Quality Gates:** [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License

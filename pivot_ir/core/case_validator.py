@@ -13,6 +13,7 @@ from typing import Final
 import duckdb
 
 from pivot_ir.core.audit import AuditLogger, load_case_manifest
+from pivot_ir.core.canonicalize import canonical_json
 from pivot_ir.core.duckdb_store import (
     CURRENT_DUCKDB_SCHEMA_VERSION,
     EFFECTIVE_EVENTS_VIEW_SQL,
@@ -37,7 +38,10 @@ from pivot_ir.core.sqlite_store import (
 )
 
 _UNTRUSTED_CUSTOMIZATION_DIRS: Final[frozenset[str]] = frozenset(
-    {"rules", "skills", "agents", "pipelines", "wrappers", "hunts"}
+    {"rules", "skills", "agents", "pipelines", "wrappers", "hunts", "normalizers"}
+)
+_ALIAS_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\[\[PIVOT_ALIAS:[A-Z0-9]+_[0-9]{4,}\]\]$"
 )
 _REQUIRED_CASE_FILES: Final[tuple[str, ...]] = ("case.json", "case.db", "analytics.duckdb")
 _REQUIRED_CASE_DIRS: Final[tuple[str, ...]] = ("artifacts", "notes", "reports")
@@ -161,6 +165,12 @@ class CaseValidator:
             if integrity_row is None or str(integrity_row[0]).lower() != "ok":
                 raise CaseIntegrityError(f"SQLite integrity_check failed for {db_path}")
 
+            fk_rows = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_rows:
+                raise CaseIntegrityError(
+                    f"SQLite foreign_key_check failed for {db_path}: {len(fk_rows)} violation(s)."
+                )
+
             ver_row = conn.execute("PRAGMA user_version").fetchone()
             user_ver = int(ver_row[0]) if ver_row is not None else 0
             if user_ver < 1 or user_ver > CURRENT_SQLITE_SCHEMA_VERSION:
@@ -241,7 +251,7 @@ class CaseValidator:
                 raise CaseIntegrityError(
                     "Invalid settings_json in case.db cases table: expected JSON object."
                 )
-            if db_settings != manifest.settings:
+            if canonical_json(db_settings) != canonical_json(manifest.settings):
                 raise CaseIntegrityError(
                     "Split-brain settings mismatch between case.json and case.db cases table."
                 )
@@ -250,6 +260,11 @@ class CaseValidator:
                     raise CaseIntegrityError(
                         f"Policy setting {key!r} must be a JSON boolean, "
                         f"got {type(db_settings[key]).__name__}."
+                    )
+                if key in manifest.settings and type(manifest.settings[key]) is not bool:
+                    raise CaseIntegrityError(
+                        f"Manifest policy setting {key!r} must be a JSON boolean, "
+                        f"got {type(manifest.settings[key]).__name__}."
                     )
 
             for art_row in conn.execute("SELECT stored_relpath FROM artifacts").fetchall():
@@ -267,6 +282,15 @@ class CaseValidator:
                     case_dir=case_dir,
                 )
 
+            for ent_row in conn.execute(
+                "SELECT id, alias_token FROM entities WHERE alias_token IS NOT NULL"
+            ).fetchall():
+                alias_tok = str(ent_row["alias_token"])
+                if not _ALIAS_TOKEN_RE.fullmatch(alias_tok):
+                    raise CaseIntegrityError(
+                        f"Invalid entity alias_token for {ent_row['id']!r}: {alias_tok!r}"
+                    )
+
             proposals_reset = 0
             if reset_proposals:
                 conn.execute("BEGIN IMMEDIATE")
@@ -281,6 +305,12 @@ class CaseValidator:
                     conn.execute("ROLLBACK")
                     raise
             return proposals_reset
+        except CaseIntegrityError:
+            raise
+        except sqlite3.DatabaseError as exc:
+            raise CaseIntegrityError(
+                f"SQLite validation error for {db_path}: {exc}"
+            ) from exc
         finally:
             conn.close()
 

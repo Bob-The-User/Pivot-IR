@@ -4,8 +4,8 @@ description: Built-in Pivot-IR Core DFIR & Threat Hunting Pack.
 author: Pivot-IR Contributors
 license: Apache-2.0
 files:
-  agents/lead-investigator.md: 62b45c79e187ffa45385bc7b8a81418fb578289c65118ab129e9b9549f4b63b8
-  agents/timeline-hunter.md: a4d328b0357f3c1fabec9c2360e2a76c078b46ea219a82b494bd351a147d46af
+  agents/lead-investigator.md: 56bba770cac3edb5f39f1bdf029b9033a3e4185ca5829a8cbc84601e3c72dc2d
+  agents/timeline-hunter.md: dccbfa98cb247c3a23183666ec2e93767dae0e5429fca9719f2fecc1b7c0b1ce
   hunts/suspicious_process_activity.sql: 0fa4179eb1604d08faca384e7f438c9106db8bf9a2d3f9860459d2b2d31dc863
   hunts/timeline_overview.sql: fe244c390ae3957d84f26b1feae01977303b9c81785000a1c3e42c950e2796f7
   hunts/top_network_indicators.sql: bea5891ac95932299d3b9a29a44226c0a8e2a378a3fc4ea5b5a1c8bb10a04f20

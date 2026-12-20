@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import Field
@@ -86,34 +87,7 @@ class PolicyEngine:
                 matched_rule=matched_rule,
             )
 
-        # Gate 1: Outbound Cloud LLM routing gate
-        if request.is_cloud_llm:
-            if offline:
-                return _result(
-                    PolicyDecision.DENY,
-                    "offline_only_cloud_llm_deny",
-                    "Cloud LLM providers are prohibited while case offline_only=True.",
-                )
-            if tlp == TLPLevel.RED:
-                if settings.allow_tlp_red_cloud_llm and case.sanitization_enabled:
-                    return _result(
-                        PolicyDecision.ALLOW,
-                        "tlp_red_cloud_llm_sanitized_override",
-                        "Cloud LLM allowed under TLP:RED via explicit override with sanitization.",
-                    )
-                return _result(
-                    PolicyDecision.DENY,
-                    "tlp_red_cloud_llm_deny",
-                    "Cloud LLM providers are denied under TLP:RED unless "
-                    "allow_tlp_red_cloud_llm=True and sanitization_enabled=True.",
-                )
-            return _result(
-                PolicyDecision.ALLOW,
-                "cloud_llm_allow",
-                f"Cloud LLM provider permitted under TLP:{tlp.value}.",
-            )
-
-        # Gate 2: Third-party raw artifact upload guard
+        # Gate 1: Third-party raw artifact upload guard (evaluated before cloud LLM gate)
         if request.uploads_raw_artifact:
             if offline:
                 return _result(
@@ -138,6 +112,33 @@ class PolicyEngine:
                 "upload_guard_deny",
                 "External raw artifact uploads are blocked by default "
                 "(set allow_external_uploads=True to degrade to HITL).",
+            )
+
+        # Gate 2: Outbound Cloud LLM routing gate
+        if request.is_cloud_llm:
+            if offline:
+                return _result(
+                    PolicyDecision.DENY,
+                    "offline_only_cloud_llm_deny",
+                    "Cloud LLM providers are prohibited while case offline_only=True.",
+                )
+            if tlp == TLPLevel.RED:
+                if settings.allow_tlp_red_cloud_llm and case.sanitization_enabled:
+                    return _result(
+                        PolicyDecision.ALLOW,
+                        "tlp_red_cloud_llm_sanitized_override",
+                        "Cloud LLM allowed under TLP:RED via explicit override with sanitization.",
+                    )
+                return _result(
+                    PolicyDecision.DENY,
+                    "tlp_red_cloud_llm_deny",
+                    "Cloud LLM providers are denied under TLP:RED unless "
+                    "allow_tlp_red_cloud_llm=True and sanitization_enabled=True.",
+                )
+            return _result(
+                PolicyDecision.ALLOW,
+                "cloud_llm_allow",
+                f"Cloud LLM provider permitted under TLP:{tlp.value}.",
             )
 
         # Gate 3: Air-gapped offline_only gate
@@ -253,6 +254,7 @@ class PolicyEngine:
         request: PolicyRequest,
         *,
         approval_id: str | None = None,
+        validate_effective_args: Callable[[dict[str, Any]], None] | None = None,
     ) -> PolicyEnforcementResult:
         """Evaluate policy, audit the decision, and enforce single-use HITL approvals."""
         evaluation = self.evaluate(handle.case, request)
@@ -385,14 +387,6 @@ class PolicyEngine:
                 f"agent_run_id={approval.agent_run_id!r})."
             )
 
-        # Single-use anti-replay check against immutable audit log
-        for entry in handle.repo.list_audit_entries(case_id):
-            if (
-                entry.action_type == "approval_consumed"
-                and entry.payload.get("approval_id") == approval.id
-            ):
-                raise PolicyDeniedError(f"Approval {approval.id} has already been consumed.")
-
         proposed_canonical = canonical_json(request.proposed_args)
         approved_proposed_canonical = canonical_json(approval.proposed_args)
 
@@ -414,13 +408,16 @@ class PolicyEngine:
                 )
             effective_args = dict(approval.edited_args)
 
-        handle.audit.append(
+        if validate_effective_args is not None:
+            validate_effective_args(dict(effective_args))
+
+        # Serialized single-use anti-replay check + insert inside one SQLite BEGIN IMMEDIATE tx.
+        handle.audit.consume_approval_once(
             case_id,
             request.actor_id,
-            "approval_consumed",
+            approval.id,
             tool_name=request.tool_name,
             risk_tier=evaluation.effective_risk_tier,
-            policy_decision=PolicyDecision.ALLOW,
             payload={
                 "approval_id": approval.id,
                 "status": approval.status.value,
@@ -523,6 +520,52 @@ class PolicyEngine:
                     "pipeline_run_cancelled",
                     payload={
                         "pipeline_run_id": run.id,
+                        "approval_id": decided.id,
+                        "reason": reason or "linked_approval_denied",
+                    },
+                )
+            for agent_run in handle.repo.list_agent_runs(
+                handle.case.id,
+                status=RunStatus.AWAITING_APPROVAL,
+            ):
+                checkpoint = agent_run.token_usage.get("checkpoint")
+                if (
+                    isinstance(checkpoint, dict)
+                    and checkpoint.get("pending_pipeline_run_id") == decided.pipeline_run_id
+                ):
+                    handle.repo.update_agent_run(
+                        agent_run.id,
+                        status=RunStatus.CANCELLED,
+                        ended_at=utc_now(),
+                    )
+                    handle.audit.append(
+                        handle.case.id,
+                        decided_by,
+                        "agent_run_cancelled",
+                        payload={
+                            "agent_run_id": agent_run.id,
+                            "pipeline_run_id": decided.pipeline_run_id,
+                            "approval_id": decided.id,
+                            "reason": reason or "linked_approval_denied",
+                        },
+                    )
+        if decided.agent_run_id is not None:
+            linked_agent_run = handle.repo.get_agent_run(decided.agent_run_id)
+            if (
+                linked_agent_run is not None
+                and linked_agent_run.status == RunStatus.AWAITING_APPROVAL
+            ):
+                handle.repo.update_agent_run(
+                    linked_agent_run.id,
+                    status=RunStatus.CANCELLED,
+                    ended_at=utc_now(),
+                )
+                handle.audit.append(
+                    handle.case.id,
+                    decided_by,
+                    "agent_run_cancelled",
+                    payload={
+                        "agent_run_id": linked_agent_run.id,
                         "approval_id": decided.id,
                         "reason": reason or "linked_approval_denied",
                     },

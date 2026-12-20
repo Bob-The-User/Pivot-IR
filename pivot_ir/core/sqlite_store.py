@@ -75,6 +75,9 @@ CANONICAL_SQLITE_TABLES: Final[frozenset[str]] = frozenset(
 )
 
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+_ALIAS_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\[\[PIVOT_ALIAS:[A-Z0-9]+_[0-9]{4,}\]\]$"
+)
 _TRIGGER_DDL_PATTERNS: Final[dict[str, re.Pattern[str]]] = {
     "audit_log_no_update": re.compile(
         r"^CREATE TRIGGER \"?AUDIT_LOG_NO_UPDATE\"? BEFORE UPDATE ON \"?AUDIT_LOG\"? "
@@ -744,6 +747,39 @@ class SQLiteCaseRepository:
                 ).fetchall()
         return [self._row_to_entity(r) for r in rows]
 
+    def assign_entity_alias(self, case_id: str, entity_id: str, alias_token: str) -> Entity:
+        if not _ALIAS_TOKEN_RE.fullmatch(alias_token):
+            raise CaseIntegrityError(
+                f"Invalid entity alias_token format: {alias_token!r}"
+            )
+        with self.transaction():
+            row = self._conn.execute(
+                "SELECT * FROM entities WHERE id = ? AND case_id = ?",
+                (entity_id, case_id),
+            ).fetchone()
+            if row is None:
+                raise CaseIntegrityError(
+                    f"Entity {entity_id!r} not found in case {case_id!r}."
+                )
+            existing = self._row_to_entity(row)
+            if existing.alias_token is not None:
+                if not _ALIAS_TOKEN_RE.fullmatch(existing.alias_token):
+                    raise CaseIntegrityError(
+                        f"Existing entity alias_token is malformed: {existing.alias_token!r}"
+                    )
+                return existing
+            self._conn.execute(
+                "UPDATE entities SET alias_token = ? WHERE id = ? AND case_id = ?",
+                (alias_token, entity_id, case_id),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM entities WHERE id = ? AND case_id = ?",
+                (entity_id, case_id),
+            ).fetchone()
+        if updated is None:
+            raise CaseIntegrityError(f"Entity disappeared during alias update: {entity_id}")
+        return self._row_to_entity(updated)
+
     def create_edge(self, edge: Edge) -> Edge:
         with self.transaction():
             self._conn.execute(
@@ -1228,6 +1264,34 @@ class SQLiteCaseRepository:
             raise CaseIntegrityError(f"AgentRun disappeared during update: {run_id}")
         return self._row_to_agent_run(updated)
 
+    def get_agent_run(self, run_id: str) -> AgentRun | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM agent_runs WHERE id = ?", (run_id,)).fetchone()
+        return self._row_to_agent_run(row) if row is not None else None
+
+    def list_agent_runs(
+        self,
+        case_id: str,
+        *,
+        status: RunStatus | None = None,
+        parent_run_id: str | None = None,
+    ) -> list[AgentRun]:
+        clauses = ["case_id = ?"]
+        params: list[Any] = [case_id]
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        if parent_run_id is not None:
+            clauses.append("parent_run_id = ?")
+            params.append(parent_run_id)
+        where_sql = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM agent_runs WHERE {where_sql} ORDER BY started_at ASC, id ASC",  # noqa: S608
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_agent_run(r) for r in rows]
+
     def create_pipeline_run(self, run: PipelineRun) -> PipelineRun:
         with self.transaction():
             self._conn.execute(
@@ -1400,6 +1464,61 @@ class SQLiteCaseRepository:
                     (ProposalStatus.STAGED.value, case_id, ProposalStatus.VALIDATED.value),
                 )
             return int(cur.rowcount)
+
+    def update_proposal(
+        self,
+        proposal_id: str,
+        *,
+        status: ProposalStatus | None = None,
+        validation_report: dict[str, Any] | None = None,
+        promoted_pack_name: str | None = None,
+        decided_by: str | None = None,
+        decided_at: datetime | None = None,
+    ) -> Proposal:
+        with self.transaction():
+            row = self._conn.execute(
+                "SELECT * FROM proposals WHERE id = ?",
+                (proposal_id,),
+            ).fetchone()
+            if row is None:
+                raise CaseIntegrityError(f"Proposal not found: {proposal_id}")
+            current = self._row_to_proposal(row)
+            new_status = status if status is not None else current.status
+            new_report = (
+                validation_report
+                if validation_report is not None
+                else current.validation_report
+            )
+            new_pack = (
+                promoted_pack_name
+                if promoted_pack_name is not None
+                else current.promoted_pack_name
+            )
+            new_decided_by = decided_by if decided_by is not None else current.decided_by
+            new_decided_at = decided_at if decided_at is not None else current.decided_at
+            self._conn.execute(
+                """
+                UPDATE proposals
+                SET status = ?, validation_report_json = ?, promoted_pack_name = ?,
+                    decided_by = ?, decided_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_status.value,
+                    canonical_json(new_report),
+                    new_pack,
+                    new_decided_by,
+                    format_utc_iso(new_decided_at) if new_decided_at else None,
+                    proposal_id,
+                ),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM proposals WHERE id = ?",
+                (proposal_id,),
+            ).fetchone()
+        if updated is None:
+            raise CaseIntegrityError(f"Proposal disappeared during update: {proposal_id}")
+        return self._row_to_proposal(updated)
 
     def create_approval(self, approval: Approval) -> Approval:
         with self.transaction():

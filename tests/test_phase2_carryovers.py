@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import sqlite3
 from pathlib import Path
@@ -102,7 +103,8 @@ def test_find_p1_03_update_case_settings_dual_write_and_audit(
 
 def test_find_p2_01_evtx_no_runtime_stdlib_etree_import(tmp_path: Path) -> None:
     """`evtx.py` has zero runtime imports from `xml.etree.ElementTree`."""
-    evtx_py = Path("pivot_ir/ingest/normalizers/evtx.py")
+    evtx_mod = importlib.import_module("pivot_ir.ingest.normalizers.evtx")
+    evtx_py = Path(str(evtx_mod.__file__))
     tree = ast.parse(evtx_py.read_text(encoding="utf-8"))
 
     type_checking_nodes: set[int] = set()

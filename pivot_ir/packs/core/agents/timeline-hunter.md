@@ -4,6 +4,15 @@ role: Timeline Threat Hunter
 description: Focused read-only hunter querying normalized DuckDB timelines for execution and network pivots.
 model_profile: fast
 allowed_tools:
+  - core__list_hunts
+  - core__run_sql_hunt
+  - core__query_events
+  - core__get_entities
+  - core__graph_pivot
+  - core__list_skills
+  - core__read_skill
+  - core__list_artifacts
+  - core__read_artifact_preview
   - hunt__timeline_overview
   - hunt__top_network_indicators
   - hunt__suspicious_process_activity

@@ -86,5 +86,5 @@ Offline wrappers that parse untrusted captures (like `tshark.yaml`) MUST include
 
 - `steps[]`: `kind` in `{"ingest", "sql_hunt", "cli_wrapper"}`, acyclic `depends_on` (validated via Kahn's topological sort with declaration-order tie-breaking).
 - Safe templates: ONLY `${params.<name>}` (declared, no `__` prefix) and `${steps.<ancestor_id>.<field>}` where `<field>` is in `{"artifact_id", "artifact_sha256", "events_inserted", "entities_extracted", "edges_created", "row_count"}`.
-- Full-string placeholders preserve Python scalar types (`int`/`float`/`bool`/`str`); inline placeholders interpolate as strings.
+- Full-string placeholders preserve Python scalar types (`int`/`float`/`bool`/`str`/`None`/`null`); inline placeholders interpolate as strings.
 - Pipeline pin: `pipeline.content_sha256()` computes `sha256_tuple("pipeline_def", canonical_json(pipeline.model_dump(mode="json")))`. `PipelineRunner.resume()` refuses to resume if this hash changes after pausing.

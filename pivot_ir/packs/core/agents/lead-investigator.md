@@ -4,6 +4,22 @@ role: Lead DFIR Investigator
 description: Coordinates evidence triage, deterministic hunt execution, and citation-backed reporting.
 model_profile: reasoning
 allowed_tools:
+  - core__list_pipelines
+  - core__run_pipeline
+  - core__list_hunts
+  - core__run_sql_hunt
+  - core__query_events
+  - core__get_entities
+  - core__graph_pivot
+  - core__list_skills
+  - core__read_skill
+  - core__list_artifacts
+  - core__read_artifact_preview
+  - core__create_finding
+  - core__add_finding_citation
+  - core__confirm_finding
+  - core__write_note
+  - core__spawn_subagent
   - core__ingest
   - hunt__timeline_overview
   - hunt__top_network_indicators

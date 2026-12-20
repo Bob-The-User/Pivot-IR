@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from pivot_ir.core.errors import PivotIRError, SecretStoreError
 from pivot_ir.core.models import StrictModel, TLPLevel
@@ -19,6 +19,53 @@ class SecretsConfig(StrictModel):
 
     backend: Literal["auto", "keyring", "vault"] = "auto"
     vault_path: Path | None = None
+
+
+class LLMProviderConfig(StrictModel):
+    """Named LLM provider profile referencing secrets exclusively by `SecretStore` key name."""
+
+    name: str
+    provider: Literal["openai_compatible", "anthropic", "gemini", "ollama", "mock"]
+    base_url: str = ""
+    model: str
+    api_key_secret: str | None = None
+    is_local: bool | None = None
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    seed: int | None = 42
+    max_tokens: int = Field(default=4096, ge=1, le=200_000)
+    timeout_seconds: float = Field(default=120.0, gt=0, le=600.0)
+
+    @model_validator(mode="after")
+    def _apply_provider_defaults(self) -> LLMProviderConfig:
+        if self.provider == "ollama":
+            if self.is_local is None:
+                self.is_local = True
+            if not self.base_url:
+                self.base_url = "http://127.0.0.1:11434"
+        elif self.provider == "mock":
+            if self.is_local is None:
+                self.is_local = True
+        else:
+            if self.is_local is None:
+                self.is_local = False
+        return self
+
+
+class LLMConfig(StrictModel):
+    """Model-agnostic LLM routing table mapping roles and defaults to named profiles."""
+
+    default_profile: str = "default"
+    profiles: dict[str, LLMProviderConfig] = Field(default_factory=dict)
+    role_profiles: dict[str, str] = Field(default_factory=dict)
+
+
+class AgentDefaultsConfig(StrictModel):
+    """Bounded runtime execution budgets for multi-agent hunts."""
+
+    max_turns: int = Field(default=12, ge=1, le=100)
+    max_subagent_depth: int = Field(default=2, ge=0, le=5)
+    max_total_tokens: int = Field(default=100_000, ge=100, le=10_000_000)
+    max_preview_bytes: int = Field(default=4096, ge=256, le=65_536)
 
 
 class GlobalConfig(StrictModel):
@@ -33,6 +80,8 @@ class GlobalConfig(StrictModel):
     default_tlp: TLPLevel = TLPLevel.AMBER
     default_offline_only: bool = False
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    agent: AgentDefaultsConfig = Field(default_factory=AgentDefaultsConfig)
 
     def resolved_vault_path(self) -> Path:
         """Return the effective path for the encrypted local vault file."""

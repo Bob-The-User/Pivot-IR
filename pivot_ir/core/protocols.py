@@ -92,6 +92,10 @@ class CaseRepository(Protocol):
         """List entities in a case, optionally filtered by kind."""
         ...
 
+    def assign_entity_alias(self, case_id: str, entity_id: str, alias_token: str) -> Entity:
+        """Idempotently assign a validated `[[PIVOT_ALIAS:KIND_NNNN]]` token to an entity."""
+        ...
+
     def create_edge(self, edge: Edge) -> Edge:
         """Insert a provenance-backed entity relationship edge."""
         ...
@@ -186,6 +190,20 @@ class CaseRepository(Protocol):
         """Update execution status, token usage, or completion timestamp of an agent run."""
         ...
 
+    def get_agent_run(self, run_id: str) -> AgentRun | None:
+        """Fetch an agent run record by ID."""
+        ...
+
+    def list_agent_runs(
+        self,
+        case_id: str,
+        *,
+        status: RunStatus | None = None,
+        parent_run_id: str | None = None,
+    ) -> list[AgentRun]:
+        """List agent runs in a case with optional status and parent run filters."""
+        ...
+
     def create_pipeline_run(self, run: PipelineRun) -> PipelineRun:
         """Persist a deterministic pipeline run record."""
         ...
@@ -233,6 +251,19 @@ class CaseRepository(Protocol):
 
     def reset_validated_proposals(self, case_id: str | None = None) -> int:
         """Reset imported `'validated'` proposals back to `'staged'`."""
+        ...
+
+    def update_proposal(
+        self,
+        proposal_id: str,
+        *,
+        status: ProposalStatus | None = None,
+        validation_report: dict[str, Any] | None = None,
+        promoted_pack_name: str | None = None,
+        decided_by: str | None = None,
+        decided_at: datetime | None = None,
+    ) -> Proposal:
+        """Update status, validation report, or decision metadata on a proposal."""
         ...
 
     def create_approval(self, approval: Approval) -> Approval:
