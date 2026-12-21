@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -278,6 +279,112 @@ class DuckDBTimelineStore:
         finally:
             cursor.close()
         return [self._row_to_effective_event(r) for r in rows]
+
+    def search_effective_events(
+        self,
+        case_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        artifact_id: str | None = None,
+        source_type: str | None = None,
+        severity: str | None = None,
+        host: str | None = None,
+        user_name: str | None = None,
+        process_name: str | None = None,
+        entity_id: str | None = None,
+        search: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        sort_dir: Literal["asc", "desc"] = "asc",
+    ) -> tuple[list[EffectiveEvent], int, dict[str, dict[str, int]]]:
+        clauses: list[str] = ["case_id = ?"]
+        params: list[Any] = [case_id]
+        if artifact_id:
+            clauses.append("artifact_id = ?")
+            params.append(artifact_id)
+        if source_type:
+            clauses.append("source_type = ?")
+            params.append(source_type)
+        if severity:
+            clauses.append("LOWER(severity) = LOWER(?)")
+            params.append(severity)
+        if host:
+            clauses.append("host = ?")
+            params.append(host)
+        if user_name:
+            clauses.append("user_name = ?")
+            params.append(user_name)
+        if process_name:
+            clauses.append("process_name = ?")
+            params.append(process_name)
+        if entity_id:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM event_entities ee "
+                "WHERE ee.event_id = effective_events.event_id AND ee.entity_id = ?)"
+            )
+            params.append(entity_id)
+        if search:
+            like_pat = f"%{search}%"
+            clauses.append(
+                "(summary ILIKE ? OR action ILIKE ? OR raw_preview ILIKE ? "
+                "OR host ILIKE ? OR user_name ILIKE ? OR process_name ILIKE ? "
+                "OR normalized_json ILIKE ?)"
+            )
+            params.extend([like_pat] * 7)
+        if start_time is not None:
+            clauses.append("effective_timestamp_utc >= ?")
+            params.append(normalize_utc_datetime(start_time))
+        if end_time is not None:
+            clauses.append("effective_timestamp_utc <= ?")
+            params.append(normalize_utc_datetime(end_time))
+
+        where_sql = " AND ".join(clauses)
+        order_dir = "DESC" if sort_dir == "desc" else "ASC"
+        safe_limit = max(1, min(limit, 1000))
+        safe_offset = max(0, offset)
+
+        cursor = self._conn.cursor()
+        try:
+            count_row = cursor.execute(
+                f"SELECT COUNT(*) FROM effective_events WHERE {where_sql}",  # noqa: S608
+                params,
+            ).fetchone()
+            total = int(count_row[0]) if count_row is not None else 0
+
+            rows = cursor.execute(
+                f"""
+                SELECT
+                    event_id, case_id, timestamp_utc, timestamp_raw, tz_assumed,
+                    source_type, event_category, action, summary, severity,
+                    host, user_name, process_name, src_ip, dst_ip,
+                    artifact_id, raw_offset, normalized_json, raw_preview,
+                    clock_skew_ms, effective_timestamp_utc
+                FROM effective_events
+                WHERE {where_sql}
+                ORDER BY effective_timestamp_utc {order_dir}, event_id {order_dir}
+                LIMIT ? OFFSET ?
+                """,  # noqa: S608
+                [*params, safe_limit, safe_offset],
+            ).fetchall()
+
+            facets: dict[str, dict[str, int]] = {
+                "source_type": {},
+                "severity": {},
+                "artifact_id": {},
+            }
+            for col in ("source_type", "severity", "artifact_id"):
+                facet_rows = cursor.execute(
+                    f"SELECT {col}, COUNT(*) FROM effective_events "  # noqa: S608
+                    f"WHERE {where_sql} GROUP BY {col} ORDER BY COUNT(*) DESC, {col} ASC",
+                    params,
+                ).fetchall()
+                facets[col] = {
+                    str(fr[0]) if fr[0] is not None else "": int(fr[1]) for fr in facet_rows
+                }
+        finally:
+            cursor.close()
+        return [self._row_to_effective_event(r) for r in rows], total, facets
 
     def event_exists(self, case_id: str, event_id: str) -> bool:
         cursor = self._conn.cursor()

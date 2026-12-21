@@ -124,3 +124,19 @@ class ExportError(PivotIRError):
 
 class MitreDataError(PivotIRError):
     """Raised when offline MITRE ATT&CK STIX snapshot verification or parsing fails."""
+
+
+class DaemonError(PivotIRError):
+    """Base exception for local daemon lifecycle, runtime descriptor, and proxy failures."""
+
+
+class AuthenticationError(DaemonError):
+    """Raised when bearer auth, bootstrap exchange, or SSE ticket verification fails."""
+
+
+class ForbiddenError(DaemonError):
+    """Raised when an authenticated actor lacks permission or fails host/origin checks."""
+
+
+class RunConflictError(DaemonError):
+    """Raised when attempting to concurrently start or resume an already active run."""

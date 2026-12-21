@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
+from typing import BinaryIO
 
 from pivot_ir.core.audit import load_case_manifest
 from pivot_ir.core.canonicalize import event_id
@@ -25,8 +26,21 @@ from pivot_ir.core.models import (
 )
 from pivot_ir.ingest.base import Normalizer, ParseContext
 from pivot_ir.ingest.ioc import IOCExtractor
-from pivot_ir.ingest.mapping_normalizer import load_mapping_normalizer
+from pivot_ir.ingest.mapping_normalizer import (
+    load_mapping_normalizer,
+    load_mapping_normalizer_yaml,
+)
 from pivot_ir.ingest.registry import NormalizerRegistry, default_registry
+
+
+def _sanitize_upload_name(raw_name: str | None) -> str:
+    if not raw_name:
+        return "upload.bin"
+    cleaned = Path(raw_name.replace("\\", "/")).name
+    cleaned = "".join(ch for ch in cleaned if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()
+    if not cleaned or cleaned in {".", ".."}:
+        return "upload.bin"
+    return cleaned[:255]
 
 
 def _merge_entity(existing: Entity, incoming: Entity) -> Entity:
@@ -81,10 +95,18 @@ class IngestionService:
         original_name: str,
         format_name: str | None = None,
         mapping_path: Path | None = None,
+        mapping_yaml: str | None = None,
         fallback_norm_name: str | None = None,
     ) -> Normalizer:
-        if format_name is not None and mapping_path is not None:
-            raise IngestionError("Specify either format_name or mapping_path, not both.")
+        modes = sum(
+            1 for opt in (format_name, mapping_path, mapping_yaml) if opt is not None
+        )
+        if modes > 1:
+            raise IngestionError(
+                "Specify at most one of format_name, mapping_path, or mapping_yaml."
+            )
+        if mapping_yaml is not None:
+            return load_mapping_normalizer_yaml(mapping_yaml)
         if mapping_path is not None:
             return load_mapping_normalizer(mapping_path)
         if format_name is not None:
@@ -227,13 +249,14 @@ class IngestionService:
             len(deduped_edges),
         )
 
-    def ingest_file(
+    def _ingest_sealed(
         self,
         handle: CaseHandle,
-        source_path: Path,
+        sealed: object,
         *,
         format_name: str | None = None,
         mapping_path: Path | None = None,
+        mapping_yaml: str | None = None,
         assumed_tz: str = "UTC",
         clock_skew_ms: int = 0,
         tlp_level: TLPLevel | None = None,
@@ -241,11 +264,10 @@ class IngestionService:
         force: bool = False,
         actor_id: str = "analyst",
     ) -> IngestResult:
-        """Execute the 7-step crash-safe ingestion pipeline on `source_path`."""
-        case_id = handle.case.id
+        from pivot_ir.core.models import SealedArtifact
 
-        # Step 1: Stage & seal
-        sealed = handle.artifacts.stage_and_seal(source_path)
+        assert isinstance(sealed, SealedArtifact)  # noqa: S101
+        case_id = handle.case.id
         existing = handle.repo.get_artifact_by_sha256(case_id, sealed.sha256)
         if (
             existing is not None
@@ -296,6 +318,7 @@ class IngestionService:
                 original_name=artifact.original_name,
                 format_name=format_name,
                 mapping_path=mapping_path,
+                mapping_yaml=mapping_yaml,
             )
         except Exception as exc:
             handle.repo.update_artifact_status(
@@ -367,6 +390,70 @@ class IngestionService:
             broken_finding_ids=broken,
         )
 
+    def ingest_file(
+        self,
+        handle: CaseHandle,
+        source_path: Path,
+        *,
+        format_name: str | None = None,
+        mapping_path: Path | None = None,
+        mapping_yaml: str | None = None,
+        assumed_tz: str = "UTC",
+        clock_skew_ms: int = 0,
+        tlp_level: TLPLevel | None = None,
+        source_tool: str = "",
+        force: bool = False,
+        actor_id: str = "analyst",
+    ) -> IngestResult:
+        """Execute the 7-step crash-safe ingestion pipeline on `source_path`."""
+        sealed = handle.artifacts.stage_and_seal(source_path)
+        return self._ingest_sealed(
+            handle,
+            sealed,
+            format_name=format_name,
+            mapping_path=mapping_path,
+            mapping_yaml=mapping_yaml,
+            assumed_tz=assumed_tz,
+            clock_skew_ms=clock_skew_ms,
+            tlp_level=tlp_level,
+            source_tool=source_tool,
+            force=force,
+            actor_id=actor_id,
+        )
+
+    def ingest_stream(
+        self,
+        handle: CaseHandle,
+        stream: BinaryIO,
+        *,
+        original_name: str,
+        format_name: str | None = None,
+        mapping_path: Path | None = None,
+        mapping_yaml: str | None = None,
+        assumed_tz: str = "UTC",
+        clock_skew_ms: int = 0,
+        tlp_level: TLPLevel | None = None,
+        source_tool: str = "",
+        force: bool = False,
+        actor_id: str = "analyst",
+    ) -> IngestResult:
+        """Stream an uploaded artifact directly through the 7-step ingestion pipeline."""
+        safe_name = _sanitize_upload_name(original_name)
+        sealed = handle.artifacts.stage_and_seal(stream, original_name=safe_name)
+        return self._ingest_sealed(
+            handle,
+            sealed,
+            format_name=format_name,
+            mapping_path=mapping_path,
+            mapping_yaml=mapping_yaml,
+            assumed_tz=assumed_tz,
+            clock_skew_ms=clock_skew_ms,
+            tlp_level=tlp_level,
+            source_tool=source_tool,
+            force=force,
+            actor_id=actor_id,
+        )
+
     def reindex(
         self,
         handle: CaseHandle,
@@ -374,13 +461,19 @@ class IngestionService:
         artifact_id: str | None = None,
         format_name: str | None = None,
         mapping_path: Path | None = None,
+        mapping_yaml: str | None = None,
         assumed_tz: str = "UTC",
         actor_id: str = "analyst",
     ) -> ReindexResult:
         """Deterministically reindex one or all sealed artifacts in a case."""
         case_id = handle.case.id
-        if format_name is not None and mapping_path is not None:
-            raise IngestionError("Specify either format_name or mapping_path, not both.")
+        modes = sum(
+            1 for opt in (format_name, mapping_path, mapping_yaml) if opt is not None
+        )
+        if modes > 1:
+            raise IngestionError(
+                "Specify at most one of format_name, mapping_path, or mapping_yaml."
+            )
 
         if artifact_id is not None:
             target = handle.repo.get_artifact(artifact_id)
@@ -392,9 +485,12 @@ class IngestionService:
         else:
             targets = handle.repo.list_artifacts(case_id)
 
-        preloaded_mapping = (
-            load_mapping_normalizer(mapping_path) if mapping_path is not None else None
-        )
+        if mapping_yaml is not None:
+            preloaded_mapping: Normalizer | None = load_mapping_normalizer_yaml(mapping_yaml)
+        elif mapping_path is not None:
+            preloaded_mapping = load_mapping_normalizer(mapping_path)
+        else:
+            preloaded_mapping = None
 
         results: list[IngestResult] = []
         processed = 0
@@ -409,6 +505,7 @@ class IngestionService:
                 artifact_id is None
                 and format_name is None
                 and mapping_path is None
+                and mapping_yaml is None
                 and art.metadata.get("artifact_role") in {"osint_response", "mcp_raw_output"}
             ):
                 continue

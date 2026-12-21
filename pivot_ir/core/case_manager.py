@@ -344,38 +344,40 @@ class CaseManager:
                     f"Policy setting {key!r} must be a strict boolean, got {type(value).__name__}."
                 )
 
-        old_settings = dict(handle.case.settings)
-        new_settings = dict(old_settings)
-        changed: dict[str, dict[str, Any]] = {}
-        for key, value in settings_patch.items():
-            if old_settings.get(key) != value or key not in old_settings:
-                changed[key] = {"old": old_settings.get(key), "new": value}
-            new_settings[key] = value
+        with handle.repo.lock:
+            old_settings = dict(handle.case.settings)
+            new_settings = dict(old_settings)
+            changed: dict[str, dict[str, Any]] = {}
+            for key, value in settings_patch.items():
+                if old_settings.get(key) != value or key not in old_settings:
+                    changed[key] = {"old": old_settings.get(key), "new": value}
+                new_settings[key] = value
 
-        for key in POLICY_BOOL_SETTING_KEYS:
-            if key in new_settings and type(new_settings[key]) is not bool:
-                raise PolicyDeniedError(
-                    f"Existing policy setting {key!r} must be a strict boolean, "
-                    f"got {type(new_settings[key]).__name__}."
-                )
+            for key in POLICY_BOOL_SETTING_KEYS:
+                if key in new_settings and type(new_settings[key]) is not bool:
+                    raise PolicyDeniedError(
+                        f"Existing policy setting {key!r} must be a strict boolean, "
+                        f"got {type(new_settings[key]).__name__}."
+                    )
 
-        updated_case = handle.repo.update_case_settings(handle.case.id, new_settings)
-        updated_manifest = handle.manifest.model_copy(
-            update={
-                "settings": dict(updated_case.settings),
-                "updated_at": updated_case.updated_at,
-            }
-        )
-        write_case_manifest_atomic(handle.case_dir, updated_manifest)
-        handle.audit.append(
-            handle.case.id,
-            actor_id,
-            "case_settings_updated",
-            payload={"changed": changed},
-        )
-        handle.case = updated_case
-        handle.manifest = load_case_manifest(handle.case_dir)
-        return updated_case
+            updated_case = handle.repo.update_case_settings(handle.case.id, new_settings)
+            current_manifest = load_case_manifest(handle.case_dir)
+            updated_manifest = current_manifest.model_copy(
+                update={
+                    "settings": dict(updated_case.settings),
+                    "updated_at": updated_case.updated_at,
+                }
+            )
+            write_case_manifest_atomic(handle.case_dir, updated_manifest)
+            handle.audit.append(
+                handle.case.id,
+                actor_id,
+                "case_settings_updated",
+                payload={"changed": changed},
+            )
+            handle.case = updated_case
+            handle.manifest = load_case_manifest(handle.case_dir)
+            return updated_case
 
     def validate_case(
         self,

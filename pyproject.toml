@@ -37,6 +37,9 @@ dependencies = [
     "evtx>=0.8.1",
     "defusedxml>=0.7.1",
     "httpx>=0.27",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "python-multipart>=0.0.12",
 ]
 
 [project.optional-dependencies]
@@ -89,6 +92,7 @@ lint-ruff = "ruff check pivot_ir tests"
 lint-mypy = "mypy pivot_ir"
 lint = { depends-on = ["lint-ruff", "lint-mypy"] }
 pivot = "pivot"
+serve = "pivot serve"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -10,7 +10,7 @@ import socket
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Final, Protocol, runtime_checkable
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 from pydantic import Field
@@ -409,8 +409,6 @@ class URLhausProvider:
         headers: dict[str, str] = {"Accept": "application/json"}
         if api_key:
             headers["Auth-Key"] = api_key
-        from urllib.parse import urlencode
-
         headers["Content-Type"] = "application/x-www-form-urlencoded"
         resp, raw_bytes = fetch_with_validated_redirects(
             client,

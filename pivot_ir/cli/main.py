@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 import typer
 
 from pivot_ir import __version__
+from pivot_ir.cli.proxy import DaemonProxyClient
 from pivot_ir.core.canonicalize import defang
 from pivot_ir.core.case_manager import CaseManager
 from pivot_ir.core.config import load_global_config
@@ -161,6 +162,238 @@ def _emit_json(data: Any) -> None:
     typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+def _detect_proxy(
+    cases_dir: Path | None = None,
+    *,
+    case_ref: str | None = None,
+) -> DaemonProxyClient | None:
+    config = load_global_config()
+    return DaemonProxyClient.detect(config, cases_dir=cases_dir, case_ref=case_ref)
+
+
+def _emit_proxy_approval_pause(
+    *,
+    data: dict[str, Any],
+    case_ref: str,
+    as_json: bool,
+    kind: str,
+    provider: str | None = None,
+) -> None:
+    appr_id = str(data.get("approval_id") or "")
+    detail = str(data.get("detail") or "Action requires HITL approval.")
+    run_id = data.get("run_id")
+    appr = data.get("approval") if isinstance(data.get("approval"), dict) else None
+    safe_case = _sanitize_terminal_text(case_ref)
+
+    if kind == "hunt" and run_id:
+        pause_payload: dict[str, Any] = {
+            "status": RunStatus.AWAITING_APPROVAL.value,
+            "agent_run_id": run_id,
+            "approval_id": appr_id,
+            "tool_name": appr.get("tool_name") if appr else None,
+            "proposed_args": appr.get("proposed_args", {}) if appr else {},
+            "resume_command": f"pivot hunt {safe_case} --resume {run_id} --approval-id {appr_id}",
+        }
+    elif kind == "enrich" and provider:
+        pause_payload = {
+            "status": RunStatus.AWAITING_APPROVAL.value,
+            "approval_id": appr_id,
+            "message": detail,
+            "resume_command": (
+                f"pivot enrich {safe_case} --provider {_sanitize_terminal_text(provider)} "
+                f"--approval-id {appr_id}"
+            ),
+        }
+    else:
+        pause_payload = {
+            "status": RunStatus.AWAITING_APPROVAL.value,
+            "approval_id": appr_id,
+            "run_id": run_id,
+            "message": detail,
+        }
+
+    if as_json:
+        _emit_json(pause_payload)
+    else:
+        if kind == "hunt" and run_id:
+            typer.echo(
+                f"APPROVAL REQUIRED: agent_run_id={run_id} approval_id={appr_id}",
+                err=True,
+            )
+            if appr is not None:
+                typer.echo(
+                    f"  Tool: {_sanitize_terminal_text(appr.get('tool_name'))}",
+                    err=True,
+                )
+                typer.echo(
+                    "  Proposed Args: "
+                    + _sanitize_terminal_text(
+                        json.dumps(appr.get("proposed_args", {}), ensure_ascii=False)
+                    ),
+                    err=True,
+                )
+            typer.echo(
+                f"  Resume: {_sanitize_terminal_text(str(pause_payload['resume_command']))}",
+                err=True,
+            )
+        else:
+            typer.echo(
+                f"APPROVAL REQUIRED: {appr_id}  {_sanitize_terminal_text(detail)}",
+                err=True,
+            )
+    raise typer.Exit(code=2)
+
+
+@app.command("serve")
+def serve_daemon(
+    host: Annotated[
+        str | None,
+        typer.Option("--host", help="Bind host (default: 127.0.0.1 loopback only)."),
+    ] = None,
+    port: Annotated[
+        int | None,
+        typer.Option("--port", min=0, max=65535, help="Bind port (0 for ephemeral port)."),
+    ] = None,
+    open_browser: Annotated[
+        bool,
+        typer.Option("--open", help="Open Web UI via single-use 30s #bootstrap fragment."),
+    ] = False,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Root directory containing portable case folders."),
+    ] = None,
+    allowed_origin: Annotated[
+        list[str] | None,
+        typer.Option("--allowed-origin", help="Additional allowed Origin URL (repeatable)."),
+    ] = None,
+    export_openapi: Annotated[
+        Path | None,
+        typer.Option(
+            "--export-openapi",
+            help="Write FastAPI OpenAPI JSON schema to this path and exit.",
+        ),
+    ] = None,
+) -> None:
+    """Start the local-first Pivot-IR FastAPI daemon API with single-writer DuckDB discipline."""
+    import asyncio
+    import os
+    import signal
+    import socket
+    import webbrowser
+
+    import uvicorn
+
+    from pivot_ir.core.models import utc_now
+    from pivot_ir.integrations.exporters import atomic_write_bytes
+    from pivot_ir.server.app import create_app
+    from pivot_ir.server.auth import AuthManager
+    from pivot_ir.server.runtime_descriptor import DaemonDescriptor, DaemonRuntimeLock
+
+    try:
+        config = load_global_config()
+        bind_host = (host if host is not None else config.server.host).strip()
+        bind_port = port if port is not None else config.server.port
+        resolved_cases_dir = (cases_dir or config.cases_dir).expanduser().resolve()
+
+        if export_openapi is not None:
+            schema_app = create_app(
+                config,
+                cases_dir=resolved_cases_dir,
+                bind_host=bind_host,
+                bound_port=bind_port or 8765,
+                extra_origins=allowed_origin or (),
+            )
+            schema_bytes = (
+                json.dumps(schema_app.openapi(), indent=2, ensure_ascii=False) + "\n"
+            ).encode("utf-8")
+            atomic_write_bytes(export_openapi.expanduser(), schema_bytes)
+            typer.echo(f"Exported OpenAPI schema to {export_openapi}")
+            return
+
+        if bind_host.lower() not in {"127.0.0.1", "localhost", "::1"}:
+            typer.echo(
+                "SECURITY WARNING: Binding Pivot-IR daemon to a non-loopback address "
+                f"({bind_host!r}) exposes the API beyond localhost.\n"
+                "Prefer SSH port forwarding instead: "
+                f"ssh -L {bind_port or 8765}:127.0.0.1:{bind_port or 8765} <user>@<host>",
+                err=True,
+            )
+
+        runtime_lock = DaemonRuntimeLock(config.runtime_dir)
+        runtime_lock.acquire()
+        sock: socket.socket | None = None
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _on_sigterm(_signum: int, _frame: Any) -> None:
+            runtime_lock.release()
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            signal.raise_signal(signal.SIGTERM)
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        try:
+            family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((bind_host, bind_port))
+            sock.listen(128)
+            sock.setblocking(False)
+            bound_port = int(sock.getsockname()[1])
+
+            auth_mgr = AuthManager(
+                bootstrap_ttl_seconds=config.server.bootstrap_ttl_seconds,
+                sse_ticket_ttl_seconds=config.server.sse_ticket_ttl_seconds,
+                session_ttl_seconds=config.server.session_ttl_seconds,
+            )
+            asgi_app = create_app(
+                config,
+                cases_dir=resolved_cases_dir,
+                bind_host=bind_host,
+                bound_port=bound_port,
+                extra_origins=allowed_origin or (),
+                auth_manager=auth_mgr,
+            )
+            descriptor = DaemonDescriptor(
+                pid=os.getpid(),
+                host=bind_host,
+                port=bound_port,
+                token=auth_mgr.cli_token,
+                cases_dir=str(resolved_cases_dir),
+                started_at=utc_now(),
+                version=__version__,
+            )
+            runtime_lock.write_descriptor(descriptor)
+
+            url_host = (
+                "127.0.0.1"
+                if bind_host in {"0.0.0.0", "::"}  # noqa: S104
+                else (f"[{bind_host}]" if ":" in bind_host else bind_host)
+            )
+            typer.echo(
+                f"Pivot-IR daemon listening on http://{url_host}:{bound_port} "
+                f"(cases_dir={resolved_cases_dir})"
+            )
+            if open_browser:
+                code = auth_mgr.mint_bootstrap_code()
+                webbrowser.open(f"http://{url_host}:{bound_port}/#bootstrap={code}")
+
+            uv_config = uvicorn.Config(
+                asgi_app,
+                host=bind_host,
+                port=bound_port,
+                log_level="info",
+                proxy_headers=False,
+            )
+            server = uvicorn.Server(uv_config)
+            asyncio.run(server.serve(sockets=[sock]))
+        finally:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+            if sock is not None:
+                sock.close()
+            runtime_lock.release()
+    except PivotIRError as exc:
+        _fail(exc)
+
+
 @app.command("init")
 def init_case(
     name: Annotated[str, typer.Argument(help="Human-readable name for the new case.")],
@@ -200,27 +433,57 @@ def init_case(
 ) -> None:
     """Initialize a new portable case directory."""
     try:
-        mgr = _manager()
-        with mgr.init_case(
-            name,
-            cases_dir=cases_dir,
-            tlp_level=tlp,
-            offline_only=offline_only,
-            sanitization_enabled=sanitization,
-            description=description,
-        ) as handle:
+        proxy = _detect_proxy(cases_dir=cases_dir)
+        if proxy is not None:
+            with proxy:
+                _status, detail = proxy.request_json(
+                    "POST",
+                    "/api/v1/cases",
+                    json_body={
+                        "name": name,
+                        "description": description,
+                        "tlp_level": tlp.value if tlp is not None else None,
+                        "offline_only": offline_only,
+                        "sanitization_enabled": sanitization,
+                    },
+                )
+            c_obj = detail["case"]
+            m_obj = detail["manifest"]
+            case_dir_str = str(Path(proxy.descriptor.cases_dir) / c_obj["id"])
             payload = {
-                "case_id": handle.case.id,
-                "name": handle.case.name,
-                "case_dir": str(handle.case_dir.resolve()),
-                "tlp_level": handle.case.tlp_level.value,
-                "offline_only": handle.case.offline_only,
-                "sanitization_enabled": handle.case.sanitization_enabled,
-                "schema_version": handle.manifest.schema_version,
-                "audit_head_seq": handle.manifest.audit_head_seq,
-                "audit_head_hash": handle.manifest.audit_head_hash,
-                "created_at": format_utc_iso(handle.case.created_at),
+                "case_id": c_obj["id"],
+                "name": c_obj["name"],
+                "case_dir": case_dir_str,
+                "tlp_level": c_obj["tlp_level"],
+                "offline_only": c_obj["offline_only"],
+                "sanitization_enabled": c_obj["sanitization_enabled"],
+                "schema_version": m_obj["schema_version"],
+                "audit_head_seq": m_obj["audit_head_seq"],
+                "audit_head_hash": m_obj["audit_head_hash"],
+                "created_at": c_obj["created_at"],
             }
+        else:
+            mgr = _manager()
+            with mgr.init_case(
+                name,
+                cases_dir=cases_dir,
+                tlp_level=tlp,
+                offline_only=offline_only,
+                sanitization_enabled=sanitization,
+                description=description,
+            ) as handle:
+                payload = {
+                    "case_id": handle.case.id,
+                    "name": handle.case.name,
+                    "case_dir": str(handle.case_dir.resolve()),
+                    "tlp_level": handle.case.tlp_level.value,
+                    "offline_only": handle.case.offline_only,
+                    "sanitization_enabled": handle.case.sanitization_enabled,
+                    "schema_version": handle.manifest.schema_version,
+                    "audit_head_seq": handle.manifest.audit_head_seq,
+                    "audit_head_hash": handle.manifest.audit_head_hash,
+                    "created_at": format_utc_iso(handle.case.created_at),
+                }
         if as_json:
             _emit_json(payload)
         else:
@@ -242,20 +505,37 @@ def case_list(
 ) -> None:
     """List portable cases in the configured cases directory."""
     try:
-        mgr = _manager()
-        manifests = mgr.list_cases(cases_dir=cases_dir)
-        items = [
-            {
-                "case_id": m.case_id,
-                "name": m.name,
-                "tlp_level": m.tlp_level.value,
-                "offline_only": m.offline_only,
-                "schema_version": m.schema_version,
-                "audit_head_seq": m.audit_head_seq,
-                "created_at": format_utc_iso(m.created_at),
-            }
-            for m in manifests
-        ]
+        proxy = _detect_proxy(cases_dir=cases_dir)
+        if proxy is not None:
+            with proxy:
+                _status, raw_items = proxy.request_json("GET", "/api/v1/cases")
+            items = [
+                {
+                    "case_id": m["case_id"],
+                    "name": m["name"],
+                    "tlp_level": m["tlp_level"],
+                    "offline_only": m["offline_only"],
+                    "schema_version": m["schema_version"],
+                    "audit_head_seq": m["audit_head_seq"],
+                    "created_at": m["updated_at"],
+                }
+                for m in raw_items
+            ]
+        else:
+            mgr = _manager()
+            manifests = mgr.list_cases(cases_dir=cases_dir)
+            items = [
+                {
+                    "case_id": m.case_id,
+                    "name": m.name,
+                    "tlp_level": m.tlp_level.value,
+                    "offline_only": m.offline_only,
+                    "schema_version": m.schema_version,
+                    "audit_head_seq": m.audit_head_seq,
+                    "created_at": format_utc_iso(m.created_at),
+                }
+                for m in manifests
+            ]
         if as_json:
             _emit_json(items)
         else:
@@ -285,8 +565,31 @@ def case_info(
 ) -> None:
     """Validate and inspect metadata and counts for a case."""
     try:
-        mgr = _manager()
-        info = mgr.get_case_info(case, cases_dir=cases_dir)
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, detail = proxy.request_json("GET", f"/api/v1/cases/{cid}")
+            c_obj = detail["case"]
+            m_obj = detail["manifest"]
+            info = {
+                "case_id": c_obj["id"],
+                "name": c_obj["name"],
+                "case_dir": str(Path(proxy.descriptor.cases_dir) / c_obj["id"]),
+                "tlp_level": c_obj["tlp_level"],
+                "offline_only": c_obj["offline_only"],
+                "sanitization_enabled": c_obj["sanitization_enabled"],
+                "artifact_count": detail["artifact_count"],
+                "event_count": detail["event_count"],
+                "entity_count": detail["entity_count"],
+                "finding_count": detail["finding_count"],
+                "audit_head_seq": m_obj["audit_head_seq"],
+                "audit_head_hash": m_obj["audit_head_hash"],
+                "warnings": [],
+            }
+        else:
+            mgr = _manager()
+            info = mgr.get_case_info(case, cases_dir=cases_dir)
         if as_json:
             _emit_json(info)
         else:
@@ -326,6 +629,25 @@ def case_validate(
 ) -> None:
     """Run fail-closed 4-stage integrity validation on a portable case directory."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, payload = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/validate",
+                    params={"reset_proposals": str(not no_reset_proposals).lower()},
+                )
+            if as_json:
+                _emit_json(payload)
+            else:
+                typer.echo(
+                    f"VALID: {payload['case_id']} (schema v{payload['schema_version']}, "
+                    f"proposals_reset={payload['proposals_reset']})"
+                )
+                for warning in payload.get("warnings", []):
+                    typer.echo(f"Warning: {_sanitize_terminal_text(warning)}", err=True)
+            return
         mgr = _manager()
         report = mgr.validate_case(
             case,
@@ -439,6 +761,29 @@ def audit_verify(
 ) -> None:
     """Verify the cryptographic `audit_log` hash chain and `case.json` head anchor."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            from pivot_ir.core.models import utc_now
+
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, res = proxy.request_json("GET", f"/api/v1/cases/{cid}/audit/verify")
+            payload = {
+                "case_id": res["case_id"],
+                "valid": res["valid"],
+                "entry_count": res["entries_verified"],
+                "head_seq": res["head_seq"],
+                "head_hash": res["head_hash"],
+                "verified_at": format_utc_iso(utc_now()),
+            }
+            if as_json:
+                _emit_json(payload)
+            else:
+                typer.echo(
+                    f"AUDIT OK: {payload['case_id']} ({payload['entry_count']} entries, "
+                    f"head_seq={payload['head_seq']})"
+                )
+            return
         mgr = _manager()
         result = mgr.verify_audit(case, cases_dir=cases_dir)
         payload = {
@@ -503,6 +848,34 @@ def ingest_artifact(
 ) -> None:
     """Seal, normalize, and index an evidence artifact into a case."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            form_data: dict[str, str] = {
+                "assumed_tz": tz,
+                "clock_skew_ms": str(skew_ms),
+                "source_tool": source_tool,
+                "force": "true" if force else "false",
+            }
+            if format_name is not None:
+                form_data["format_name"] = format_name
+            if mapping is not None:
+                form_data["mapping_yaml"] = mapping.read_text(encoding="utf-8")
+            if tlp is not None:
+                form_data["tlp_level"] = tlp.value
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                res = proxy.upload_file(f"/api/v1/cases/{cid}/artifacts", path, data=form_data)
+            if as_json:
+                _emit_json(res)
+            else:
+                status_word = "DEDUPLICATED" if res.get("deduplicated") else "INGESTED"
+                art = res["artifact"]
+                typer.echo(
+                    f"{status_word}: {art['id']} ({res['normalizer_version']}) "
+                    f"events={res['events_inserted']} entities={res['entities_extracted']} "
+                    f"edges={res['edges_created']}"
+                )
+            return
         mgr = _manager()
         svc = IngestionService()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
@@ -560,6 +933,29 @@ def reindex_artifacts(
 ) -> None:
     """Deterministically reindex sealed artifacts from `artifacts/` without duplicating IDs."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            body: dict[str, Any] = {"assumed_tz": tz}
+            if artifact is not None:
+                body["artifact_id"] = artifact
+            if format_name is not None:
+                body["format_name"] = format_name
+            if mapping is not None:
+                body["mapping_yaml"] = mapping.read_text(encoding="utf-8")
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, res = proxy.request_json(
+                    "POST", f"/api/v1/cases/{cid}/reindex", json_body=body
+                )
+            if as_json:
+                _emit_json(res)
+            else:
+                typer.echo(
+                    f"REINDEXED: processed={res['artifacts_processed']} "
+                    f"failed={res['artifacts_failed']} events={res['events_inserted']} "
+                    f"entities={res['entities_extracted']} edges={res['edges_created']}"
+                )
+            return
         mgr = _manager()
         svc = IngestionService()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
@@ -601,6 +997,23 @@ def set_skew(
 ) -> None:
     """Adjust non-destructive artifact clock skew (`effective_events` view only)."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, res = proxy.request_json(
+                    "PATCH",
+                    f"/api/v1/cases/{cid}/timeline/skew",
+                    json_body={"artifact_id": artifact_id, "clock_skew_ms": clock_skew_ms},
+                )
+            if as_json:
+                _emit_json(res)
+            else:
+                typer.echo(
+                    f"SKEW UPDATED: {res['artifact_id']} "
+                    f"{res['old_clock_skew_ms']}ms -> {res['new_clock_skew_ms']}ms"
+                )
+            return
         mgr = _manager()
         svc = IngestionService()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
@@ -670,6 +1083,34 @@ def query_timeline(
         if (sql is None and hunt is None) or (sql is not None and hunt is not None):
             raise SQLSandboxError("Specify exactly one of inline SQL or --hunt <path>.")
         bound_params = _parse_kv_params(param or [])
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            hunt_def = parse_sql_hunt_file(hunt) if hunt is not None else None
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                resp_data = proxy.run_hunt_query(
+                    cid,
+                    sql=sql,
+                    hunt_definition=hunt_def,
+                    params=bound_params,
+                    timeout_seconds=timeout,
+                    max_rows=limit,
+                )
+            res = resp_data["result"]
+            if as_json:
+                _emit_json(res)
+            else:
+                if res.get("columns"):
+                    typer.echo(" | ".join(_sanitize_terminal_text(c) for c in res["columns"]))
+                for row in res.get("rows", []):
+                    typer.echo(" | ".join(_sanitize_terminal_text(cell) for cell in row))
+                trunc = (
+                    f" (truncated: {res.get('truncated_reason')})" if res.get("truncated") else ""
+                )
+                typer.echo(
+                    f"-- {res.get('row_count', 0)} row(s) in {res.get('duration_ms', 0)}ms{trunc}"
+                )
+            return
         mgr = _manager()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             if hunt is not None:
@@ -734,35 +1175,69 @@ def list_case_entities(
 ) -> None:
     """List extracted entities and IOCs in a case."""
     try:
-        mgr = _manager()
-        with mgr.open_case(case, cases_dir=cases_dir) as handle:
-            entities = handle.repo.list_entities(
-                handle.case.id,
-                kind=kind.value if kind is not None else None,
-            )[:limit]
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            params_q: dict[str, Any] = {}
+            if kind is not None:
+                params_q["kind"] = kind.value
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, raw_ents = proxy.request_json(
+                    "GET", f"/api/v1/cases/{cid}/entities", params=params_q
+                )
+            items = []
+            for ent in raw_ents[:limit]:
+                cval = str(ent["canonical_value"])
+                if defang_iocs:
+                    try:
+                        rendered = defang(str(ent["kind"]), cval)
+                    except CanonicalizationError:
+                        rendered = cval
+                else:
+                    rendered = cval
+                items.append(
+                    {
+                        "id": ent["id"],
+                        "kind": ent["kind"],
+                        "value": rendered,
+                        "canonical_value": cval,
+                        "display_value": ent.get("display_value"),
+                        "alias_token": ent.get("alias_token"),
+                        "verdict": ent.get("verdict"),
+                        "first_seen": ent.get("first_seen"),
+                        "last_seen": ent.get("last_seen"),
+                    }
+                )
+        else:
+            mgr = _manager()
+            with mgr.open_case(case, cases_dir=cases_dir) as handle:
+                entities = handle.repo.list_entities(
+                    handle.case.id,
+                    kind=kind.value if kind is not None else None,
+                )[:limit]
 
-        items: list[dict[str, Any]] = []
-        for ent in entities:
-            if defang_iocs:
-                try:
-                    rendered = defang(ent.kind, ent.canonical_value)
-                except CanonicalizationError:
+            items = []
+            for ent in entities:
+                if defang_iocs:
+                    try:
+                        rendered = defang(ent.kind, ent.canonical_value)
+                    except CanonicalizationError:
+                        rendered = ent.canonical_value
+                else:
                     rendered = ent.canonical_value
-            else:
-                rendered = ent.canonical_value
-            items.append(
-                {
-                    "id": ent.id,
-                    "kind": ent.kind,
-                    "value": rendered,
-                    "canonical_value": ent.canonical_value,
-                    "display_value": ent.display_value,
-                    "alias_token": ent.alias_token,
-                    "verdict": ent.verdict.value,
-                    "first_seen": format_utc_iso(ent.first_seen) if ent.first_seen else None,
-                    "last_seen": format_utc_iso(ent.last_seen) if ent.last_seen else None,
-                }
-            )
+                items.append(
+                    {
+                        "id": ent.id,
+                        "kind": ent.kind,
+                        "value": rendered,
+                        "canonical_value": ent.canonical_value,
+                        "display_value": ent.display_value,
+                        "alias_token": ent.alias_token,
+                        "verdict": ent.verdict.value,
+                        "first_seen": format_utc_iso(ent.first_seen) if ent.first_seen else None,
+                        "last_seen": format_utc_iso(ent.last_seen) if ent.last_seen else None,
+                    }
+                )
 
         if as_json:
             _emit_json(items)
@@ -840,21 +1315,44 @@ def case_policy(
             if val is not None:
                 patch[key] = val
 
-        mgr = _manager()
-        with mgr.open_case(case, cases_dir=cases_dir) as handle:
-            if patch:
-                updated_case = mgr.update_case_settings(handle, patch)
-            else:
-                updated_case = handle.case
-            policy_flags = CasePolicySettings.from_case_settings(updated_case.settings)
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                if patch:
+                    _status, detail = proxy.request_json(
+                        "PATCH",
+                        f"/api/v1/cases/{cid}/policy",
+                        json_body={"settings": patch},
+                    )
+                else:
+                    _status, detail = proxy.request_json("GET", f"/api/v1/cases/{cid}")
+            c_obj = detail["case"]
+            policy_flags = CasePolicySettings.from_case_settings(c_obj.get("settings") or {})
             payload = {
-                "case_id": updated_case.id,
-                "tlp_level": updated_case.tlp_level.value,
-                "offline_only": updated_case.offline_only,
-                "sanitization_enabled": updated_case.sanitization_enabled,
+                "case_id": c_obj["id"],
+                "tlp_level": c_obj["tlp_level"],
+                "offline_only": c_obj["offline_only"],
+                "sanitization_enabled": c_obj["sanitization_enabled"],
                 "policy": policy_flags.model_dump(mode="json"),
                 "updated": bool(patch),
             }
+        else:
+            mgr = _manager()
+            with mgr.open_case(case, cases_dir=cases_dir) as handle:
+                if patch:
+                    updated_case = mgr.update_case_settings(handle, patch)
+                else:
+                    updated_case = handle.case
+                policy_flags = CasePolicySettings.from_case_settings(updated_case.settings)
+                payload = {
+                    "case_id": updated_case.id,
+                    "tlp_level": updated_case.tlp_level.value,
+                    "offline_only": updated_case.offline_only,
+                    "sanitization_enabled": updated_case.sanitization_enabled,
+                    "policy": policy_flags.model_dump(mode="json"),
+                    "updated": bool(patch),
+                }
         if as_json:
             _emit_json(payload)
         else:
@@ -945,6 +1443,34 @@ def tools_run(
     """Execute a policy-gated declarative CLI wrapper and archive stdout."""
     try:
         bound_params = _parse_kv_params(param or [])
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                status_code, data = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/tools/run",
+                    json_body={
+                        "tool_name": wrapper_name,
+                        "args": bound_params,
+                        "approval_id": approval_id,
+                    },
+                    allow_202=True,
+                )
+            if status_code == 202:
+                _emit_proxy_approval_pause(data=data, case_ref=case, as_json=as_json, kind="tool")
+            ptr = data["pointer"]
+            if as_json:
+                _emit_json(ptr)
+            else:
+                typer.echo(
+                    f"TOOL OK: {_sanitize_terminal_text(ptr['tool_name'])}  "
+                    f"artifact={ptr['artifact_id']}  bytes={ptr['size_bytes']}  "
+                    f"truncated={ptr['output_truncated']}"
+                )
+                if ptr.get("preview"):
+                    typer.echo(_sanitize_terminal_text(ptr["preview"], preserve_newlines=True))
+            return
         config = load_global_config()
         registry = PackLoader(config).load()
         wrapper = registry.wrappers.get(wrapper_name)
@@ -1200,6 +1726,50 @@ def pipeline_run(
         mgr = CaseManager(config)
         runner = PipelineRunner(config, registry)
         bound_params = _parse_kv_params(param or [])
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                if resume_run_id is not None:
+                    status_code, data = proxy.request_json(
+                        "POST",
+                        f"/api/v1/cases/{cid}/pipelines/{resume_run_id}/resume",
+                        json_body={"approval_id": approval_id},
+                        allow_202=True,
+                    )
+                else:
+                    if not pipeline_name:
+                        raise PipelineError("Specify a pipeline name or --resume <run-id>.")
+                    status_code, data = proxy.request_json(
+                        "POST",
+                        f"/api/v1/cases/{cid}/pipelines/run",
+                        json_body={
+                            "pipeline_name": pipeline_name,
+                            "inputs": bound_params,
+                            "approval_id": approval_id,
+                        },
+                        allow_202=True,
+                    )
+            if status_code == 202:
+                _emit_proxy_approval_pause(
+                    data=data, case_ref=case, as_json=as_json, kind="pipeline"
+                )
+            prun = data["pipeline_run"]
+            if as_json:
+                _emit_json(data)
+            else:
+                typer.echo(
+                    f"PIPELINE {_sanitize_terminal_text(prun['status'].upper())}: "
+                    f"{prun['id']} ({_sanitize_terminal_text(prun['pipeline_name'])})"
+                )
+                for step in data.get("steps", []):
+                    extra = f" approval={step['approval_id']}" if step.get("approval_id") else ""
+                    typer.echo(
+                        f"  - {_sanitize_terminal_text(step['step_id'])} "
+                        f"[{_sanitize_terminal_text(step['kind'])}]: "
+                        f"{_sanitize_terminal_text(step['status'])}{extra}"
+                    )
+            return
 
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             if resume_run_id is not None:
@@ -1262,6 +1832,30 @@ def approvals_list(
 ) -> None:
     """List HITL approval requests for a case."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            params_a: dict[str, Any] = {}
+            if status is not None:
+                params_a["status"] = status.value
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, resp = proxy.request_json(
+                    "GET", f"/api/v1/cases/{cid}/approvals", params=params_a
+                )
+            raw_list = resp.get("approvals", [])
+            if as_json:
+                _emit_json(raw_list)
+            else:
+                if not raw_list:
+                    typer.echo("No approvals found.")
+                    return
+                for a in raw_list:
+                    typer.echo(
+                        f"{a['id']}  status={_sanitize_terminal_text(a['status']):10s} "
+                        f"tool={_sanitize_terminal_text(a['tool_name'])}  "
+                        f"tier={_sanitize_terminal_text(a['risk_tier'])}"
+                    )
+            return
         mgr = _manager()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             approvals = handle.repo.list_approvals(handle.case.id, status=status)
@@ -1313,6 +1907,24 @@ def approvals_approve(
                 )
             edited_args = parsed
 
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, decided_d = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/approvals/{approval_id}/approve",
+                    json_body={"edited_args": edited_args, "decided_by": by},
+                )
+            if as_json:
+                _emit_json(decided_d)
+            else:
+                typer.echo(
+                    f"APPROVED ({_sanitize_terminal_text(decided_d['status'])}): "
+                    f"{decided_d['id']} tool={_sanitize_terminal_text(decided_d['tool_name'])}"
+                )
+            return
+
         mgr = _manager()
         policy = PolicyEngine()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
@@ -1350,6 +1962,23 @@ def approvals_deny(
 ) -> None:
     """Deny a pending HITL request and cancel any linked awaiting pipeline run."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, decided_d = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/approvals/{approval_id}/deny",
+                    json_body={"decided_by": by},
+                )
+            if as_json:
+                _emit_json(decided_d)
+            else:
+                typer.echo(
+                    f"DENIED: {decided_d['id']} "
+                    f"tool={_sanitize_terminal_text(decided_d['tool_name'])}"
+                )
+            return
         mgr = _manager()
         policy = PolicyEngine()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
@@ -1411,6 +2040,50 @@ def hunt_case(
 ) -> None:
     """Run or resume a guardrailed multi-agent DFIR investigation."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                if resume_run_id is not None:
+                    status_code, data = proxy.request_json(
+                        "POST",
+                        f"/api/v1/cases/{cid}/runs/{resume_run_id}/resume",
+                        json_body={"approval_id": approval_id, "async_mode": False},
+                        allow_202=True,
+                    )
+                else:
+                    if not prompt:
+                        raise AgentRuntimeError(
+                            "Specify an investigation prompt or --resume <run-id>."
+                        )
+                    status_code, data = proxy.request_json(
+                        "POST",
+                        f"/api/v1/cases/{cid}/runs",
+                        json_body={
+                            "prompt": prompt,
+                            "agent_name": agent,
+                            "profile": profile,
+                            "max_turns": max_turns,
+                            "max_total_tokens": max_tokens,
+                            "async_mode": False,
+                        },
+                        allow_202=True,
+                    )
+            if status_code == 202:
+                _emit_proxy_approval_pause(data=data, case_ref=case, as_json=as_json, kind="hunt")
+            if as_json:
+                _emit_json(data)
+            else:
+                typer.echo(
+                    f"HUNT {_sanitize_terminal_text(str(data['status']).upper())}: "
+                    f"{data['id']} ({_sanitize_terminal_text(data['role'])})"
+                )
+                if data.get("final_summary"):
+                    typer.echo(
+                        _sanitize_terminal_text(data["final_summary"], preserve_newlines=True)
+                    )
+            return
+
         config = load_global_config()
         registry = PackLoader(config).load()
         mgr = CaseManager(config)
@@ -1525,6 +2198,26 @@ def proposals_analyze(
 ) -> None:
     """Analyze verified audit traces and stage quarantined workflow proposals."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, resp = proxy.request_json(
+                    "POST", f"/api/v1/cases/{cid}/proposals/analyze", json_body={}
+                )
+            staged_list = resp.get("proposals", [])
+            if as_json:
+                _emit_json(staged_list)
+            else:
+                if not staged_list:
+                    typer.echo("No new proposals staged.")
+                    return
+                for p in staged_list:
+                    typer.echo(
+                        f"STAGED: {p['id']}  kind={p['kind']}  "
+                        f"name={p['name']}  status={p['status']}"
+                    )
+            return
         mgr = _manager()
         analyzer = TraceAnalyzer()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
@@ -1561,6 +2254,30 @@ def proposals_list(
 ) -> None:
     """List quarantined workflow crystallization proposals for a case."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            params_p: dict[str, Any] = {}
+            if status is not None:
+                params_p["status"] = status.value
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, resp = proxy.request_json(
+                    "GET", f"/api/v1/cases/{cid}/proposals", params=params_p
+                )
+            raw_props = resp.get("proposals", [])
+            if as_json:
+                _emit_json(raw_props)
+            else:
+                if not raw_props:
+                    typer.echo("No proposals found.")
+                    return
+                for p in raw_props:
+                    typer.echo(
+                        f"{p['id']}  status={_sanitize_terminal_text(p['status']):17s} "
+                        f"kind={_sanitize_terminal_text(p['kind']):18s} "
+                        f"name={_sanitize_terminal_text(p['name'])}"
+                    )
+            return
         mgr = _manager()
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             items = handle.repo.list_proposals(handle.case.id, status=status)
@@ -1599,6 +2316,25 @@ def proposals_diff(
 ) -> None:
     """Preview unified diff and fresh validation report for a proposal."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, diff_d = proxy.request_json(
+                    "GET",
+                    f"/api/v1/cases/{cid}/proposals/{proposal_id}/diff",
+                    params={"target_pack": pack},
+                )
+            if as_json:
+                _emit_json(diff_d)
+            else:
+                typer.echo(
+                    f"PROPOSAL {diff_d['proposal_id']} -> "
+                    f"{_sanitize_terminal_text(diff_d['target_name'])}"
+                )
+                if diff_d.get("diff"):
+                    typer.echo(_sanitize_terminal_text(diff_d["diff"], preserve_newlines=True))
+            return
         config = load_global_config()
         mgr = CaseManager(config)
         promoter = ProposalPromoter(config)
@@ -1644,6 +2380,25 @@ def proposals_promote(
 ) -> None:
     """Re-validate and atomically promote a proposal into a SHA-256-pinned user Pack."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, res_d = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/proposals/{proposal_id}/promote",
+                    json_body={"target_pack": pack, "decided_by": by},
+                )
+            if as_json:
+                _emit_json(res_d)
+            else:
+                typer.echo(
+                    f"PROMOTED: {proposal_id} -> "
+                    f"{_sanitize_terminal_text(res_d['pack_name'])}/"
+                    f"{_sanitize_terminal_text(res_d['written_relpath'])} "
+                    f"(pack_hash={str(res_d['pack_hash'])[:16]}...)"
+                )
+            return
         config = load_global_config()
         mgr = CaseManager(config)
         promoter = ProposalPromoter(config)
@@ -1684,6 +2439,22 @@ def proposals_reject(
 ) -> None:
     """Reject a quarantined workflow crystallization proposal."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                _status, updated_d = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/proposals/{proposal_id}/reject",
+                    json_body={"decided_by": by, "reason": reason},
+                )
+            if as_json:
+                _emit_json(updated_d)
+            else:
+                typer.echo(
+                    f"REJECTED: {updated_d['id']} name={_sanitize_terminal_text(updated_d['name'])}"
+                )
+            return
         config = load_global_config()
         mgr = CaseManager(config)
         promoter = ProposalPromoter(config)
@@ -1889,6 +2660,38 @@ def enrich_entity(
 ) -> None:
     """Enrich an observable using a TLP-gated, OpSec-checked OSINT provider."""
     try:
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                status_code, data = proxy.request_json(
+                    "POST",
+                    f"/api/v1/cases/{cid}/entities/enrich",
+                    json_body={
+                        "provider": provider,
+                        "value": entity,
+                        "approval_id": approval_id,
+                    },
+                    allow_202=True,
+                )
+            if status_code == 202:
+                _emit_proxy_approval_pause(
+                    data=data, case_ref=case, as_json=as_json, kind="enrich", provider=provider
+                )
+            if as_json:
+                _emit_json(data)
+            else:
+                typer.echo(
+                    f"ENRICHED: {data['provider']} entity={data['entity_id']} "
+                    f"kind={data['kind']} value={_sanitize_terminal_text(data['canonical_value'])} "
+                    f"verdict={data['verdict']}"
+                )
+                typer.echo(f"  {_sanitize_terminal_text(data['summary'])}")
+                typer.echo(
+                    f"  artifact_id={data['artifact_id']} "
+                    f"sha256={str(data['artifact_sha256'])[:16]}..."
+                )
+            return
         config = load_global_config()
         mgr = CaseManager(config)
         service = OSINTEnrichmentService(config)
@@ -1983,6 +2786,44 @@ def export_case(
         config = load_global_config()
         mgr = CaseManager(config)
         fmt_key = fmt.strip().lower()
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            api_fmt: Literal["md", "html", "stix", "timesketch-csv", "timesketch-jsonl"]
+            if fmt_key in {"md", "markdown"}:
+                api_fmt = "md"
+            elif fmt_key == "html":
+                api_fmt = "html"
+            elif fmt_key == "stix":
+                api_fmt = "stix"
+            elif fmt_key == "timesketch-csv":
+                api_fmt = "timesketch-csv"
+            elif fmt_key == "timesketch-jsonl":
+                api_fmt = "timesketch-jsonl"
+            else:
+                raise PivotIRError(
+                    f"Unsupported export format {fmt!r}. "
+                    "Expected: md, html, stix, timesketch-jsonl, timesketch-csv."
+                )
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                ex_res = proxy.export_case(
+                    cid,
+                    fmt=api_fmt,
+                    output_path=output,
+                    title=title,
+                    defang_iocs=not raw_iocs,
+                    strict_citations=not allow_broken_citations,
+                )
+            meta = ex_res.get("metadata") or {}
+            payload = dict(meta) if isinstance(meta, dict) else {}
+            payload["output_path"] = ex_res["output_path"]
+            payload["relpath"] = ex_res.get("relpath")
+            msg = f"EXPORTED {api_fmt.upper()}: {_sanitize_terminal_text(ex_res['output_path'])}"
+            if as_json:
+                _emit_json(payload)
+            else:
+                typer.echo(msg)
+            return
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             if fmt_key in {"md", "markdown", "html"}:
                 target_fmt: Literal["md", "html"] = "html" if fmt_key == "html" else "md"
@@ -2053,6 +2894,33 @@ def import_case_data(
         config = load_global_config()
         mgr = CaseManager(config)
         fmt_key = fmt.strip().lower()
+        proxy = _detect_proxy(cases_dir=cases_dir, case_ref=case)
+        if proxy is not None:
+            if fmt_key not in {"stix", "timesketch"}:
+                raise PivotIRError(
+                    f"Unsupported import format {fmt!r}. Expected: stix, timesketch."
+                )
+            with proxy:
+                cid = proxy.resolve_case_id(case)
+                res = proxy.upload_file(
+                    f"/api/v1/cases/{cid}/imports",
+                    source_file,
+                    data={"format": fmt_key},
+                )
+            if as_json:
+                _emit_json(res)
+            elif fmt_key == "stix":
+                typer.echo(
+                    f"IMPORTED STIX 2.1: artifact={res['artifact_id']} "
+                    f"entities={res['entities_imported']} edges={res['edges_imported']}"
+                )
+            else:
+                art = res["artifact"]
+                typer.echo(
+                    f"IMPORTED TIMESKETCH: artifact={art['id']} "
+                    f"events={res['events_inserted']} entities={res['entities_extracted']}"
+                )
+            return
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             if fmt_key == "stix":
                 stix_res = import_stix_bundle(handle, source_file)

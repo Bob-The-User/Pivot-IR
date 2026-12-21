@@ -312,8 +312,11 @@ def render_report_markdown(
             if entry is not None:
                 tactics_str = ", ".join(entry.tactics) or "-"
                 plats_str = ", ".join(entry.platforms) or "-"
+                safe_name = _escape_md_inline(entry.name).replace("|", r"\|")
+                safe_tactics = _escape_md_inline(tactics_str).replace("|", r"\|")
+                safe_plats = _escape_md_inline(plats_str).replace("|", r"\|")
                 lines.append(
-                    f"| `{entry.attack_id}` | {entry.name} | {tactics_str} | {plats_str} |"
+                    f"| `{entry.attack_id}` | {safe_name} | {safe_tactics} | {safe_plats} |"
                 )
             else:
                 lines.append(f"| `{tid}` | (unknown offline ID) | - | - |")
@@ -370,6 +373,7 @@ def render_report_html(
     evt_labels: dict[str, str] = {}
     art_labels: dict[str, str] = {}
     ledger_rows: list[tuple[str, str, str, str]] = []
+    seen_ledger_labels: set[str] = set()
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -458,22 +462,27 @@ def render_report_html(
                         label = evt_labels.setdefault(
                             cit.target_id, f"EVT-{len(evt_labels) + 1:03d}"
                         )
+                        anchor_id = label.lower()
                         ev = events_by_id.get(cit.target_id)
                         if ev is not None:
                             ts = format_utc_iso(ev.effective_timestamp_utc)
                             detail = ev.summary or cit.excerpt or "(no summary)"
-                            ledger_rows.append(
-                                (label, "event", cit.target_id, f"{ts} | {ev.source_type}")
-                            )
+                            if label not in seen_ledger_labels:
+                                seen_ledger_labels.add(label)
+                                ledger_rows.append(
+                                    (label, "event", cit.target_id, f"{ts} | {ev.source_type}")
+                                )
                             parts.append(
-                                f"<li><code>[{esc(label)}]</code> "
+                                f'<li><a href="#{esc(anchor_id)}"><code>[{esc(label)}]</code></a> '
                                 f"(<code>{esc(cit.target_id)}</code>, <code>{esc(ts)}</code>) — "
                                 f"{_render_inline_safe(detail)}</li>"
                             )
                         else:
-                            ledger_rows.append((label, "event", cit.target_id, "MISSING"))
+                            if label not in seen_ledger_labels:
+                                seen_ledger_labels.add(label)
+                                ledger_rows.append((label, "event", cit.target_id, "MISSING"))
                             parts.append(
-                                f"<li><code>[{esc(label)}]</code> "
+                                f'<li><a href="#{esc(anchor_id)}"><code>[{esc(label)}]</code></a> '
                                 f"(<code>{esc(cit.target_id)}</code>) — "
                                 "<strong>[WARNING: MISSING EVENT]</strong></li>"
                             )
@@ -481,29 +490,34 @@ def render_report_html(
                         label = art_labels.setdefault(
                             cit.target_id, f"ART-{len(art_labels) + 1:03d}"
                         )
+                        anchor_id = label.lower()
                         art = artifacts_by_id.get(cit.target_id)
                         if art is not None:
-                            ledger_rows.append(
-                                (
-                                    label,
-                                    "artifact",
-                                    cit.target_id,
-                                    f"{art.original_name} ({art.sha256[:16]}...)",
+                            if label not in seen_ledger_labels:
+                                seen_ledger_labels.add(label)
+                                ledger_rows.append(
+                                    (
+                                        label,
+                                        "artifact",
+                                        cit.target_id,
+                                        f"{art.original_name} ({art.sha256[:16]}...)",
+                                    )
                                 )
-                            )
                             excerpt_html = (
                                 f" — {_render_inline_safe(cit.excerpt)}" if cit.excerpt else ""
                             )
                             parts.append(
-                                f"<li><code>[{esc(label)}]</code> "
+                                f'<li><a href="#{esc(anchor_id)}"><code>[{esc(label)}]</code></a> '
                                 f"(<code>{esc(cit.target_id)}</code>, "
                                 f"<code>{esc(art.sha256[:16])}...</code>) "
                                 f"{esc(art.original_name)}{excerpt_html}</li>"
                             )
                         else:
-                            ledger_rows.append((label, "artifact", cit.target_id, "MISSING"))
+                            if label not in seen_ledger_labels:
+                                seen_ledger_labels.add(label)
+                                ledger_rows.append((label, "artifact", cit.target_id, "MISSING"))
                             parts.append(
-                                f"<li><code>[{esc(label)}]</code> "
+                                f'<li><a href="#{esc(anchor_id)}"><code>[{esc(label)}]</code></a> '
                                 f"(<code>{esc(cit.target_id)}</code>) — "
                                 "<strong>[WARNING: MISSING ARTIFACT]</strong></li>"
                             )
@@ -561,8 +575,9 @@ def render_report_html(
             "<th>Target ID</th><th>Provenance</th></tr></thead><tbody>"
         )
         for label, ctype, tid, prov in ledger_rows:
+            anchor_id = label.lower()
             parts.append(
-                f"<tr><td><code>[{esc(label)}]</code></td>"
+                f'<tr id="{esc(anchor_id)}"><td><code>[{esc(label)}]</code></td>'
                 f"<td><code>{esc(ctype)}</code></td>"
                 f"<td><code>{esc(tid)}</code></td>"
                 f"<td>{esc(prov)}</td></tr>"

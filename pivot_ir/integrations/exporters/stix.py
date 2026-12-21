@@ -7,7 +7,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 from pivot_ir.core.audit import load_case_manifest
 from pivot_ir.core.canonicalize import (
@@ -545,8 +545,11 @@ _PATTERN_EQ_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 
+_UNESCAPE_STIX_RE: Final[re.Pattern[str]] = re.compile(r"\\(['\\])")
+
+
 def _unescape_stix_value(val: str) -> str:
-    return val.replace("\\'", "'").replace("\\\\", "\\")
+    return _UNESCAPE_STIX_RE.sub(r"\1", val)
 
 
 def _extract_entities_from_stix_object(
@@ -704,28 +707,36 @@ def _parse_stix_bundle_for_case(
 
 def import_stix_bundle(
     handle: CaseHandle,
-    source_path: Path,
+    source: Path | BinaryIO,
     *,
+    original_name: str | None = None,
     max_bytes: int | None = None,
     actor_id: str = "analyst",
 ) -> STIXImportResult:
     """Safely validate, archive, and idempotently import a STIX 2.1 bundle with edge provenance."""
-    ensure_safe_input_file(source_path)
     byte_limit = max_bytes if max_bytes is not None else handle.artifacts._max_artifact_bytes
-    file_size = source_path.stat().st_size
-    if file_size > byte_limit:
-        raise ExportError(
-            f"STIX bundle {source_path} ({file_size} bytes) exceeds size limit ({byte_limit})."
-        )
+    if isinstance(source, Path):
+        ensure_safe_input_file(source)
+        file_size = source.stat().st_size
+        if file_size > byte_limit:
+            raise ExportError(
+                f"STIX bundle {source} ({file_size} bytes) exceeds size limit ({byte_limit})."
+            )
+        source_label = str(source)
+        resolved_name = original_name or source.name
+    else:
+        source_label = original_name or "stix_bundle.json"
+        resolved_name = source_label
 
+    orig_limit = handle.artifacts._max_artifact_bytes
+    if max_bytes is not None:
+        handle.artifacts._max_artifact_bytes = byte_limit
     try:
-        raw_bundle = json.loads(source_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ExportError(f"Failed parsing STIX bundle {source_path}: {exc}") from exc
-    if not isinstance(raw_bundle, dict):
-        raise ExportError(f"STIX bundle must be a JSON object: {source_path}")
+        sealed = handle.artifacts.stage_and_seal(source, original_name=resolved_name)
+    finally:
+        handle.artifacts._max_artifact_bytes = orig_limit
 
-    sealed = handle.artifacts.stage_and_seal(source_path)
+    sealed_path = handle.case_dir / sealed.stored_relpath
     existing = handle.repo.get_artifact_by_sha256(handle.case.id, sealed.sha256)
     artifact = Artifact(
         id=existing.id if existing is not None else new_prefixed_id("art"),
@@ -743,6 +754,10 @@ def import_stix_bundle(
     artifact = handle.repo.upsert_artifact(artifact)
 
     try:
+        raw_text = sealed_path.read_bytes().decode("utf-8")
+        raw_bundle = json.loads(raw_text)
+        if not isinstance(raw_bundle, dict):
+            raise ExportError(f"STIX bundle must be a JSON object: {source_label}")
         entities, edges, objects_seen = _parse_stix_bundle_for_case(
             handle.case.id, artifact, raw_bundle
         )
@@ -762,7 +777,7 @@ def import_stix_bundle(
         )
         if isinstance(exc, (ExportError, IngestionError)):
             raise
-        raise ExportError(f"Failed importing STIX bundle: {exc}") from exc
+        raise ExportError(f"Failed parsing STIX bundle {source_label}: {exc}") from exc
 
     handle.audit.append(
         handle.case.id,

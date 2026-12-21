@@ -2,7 +2,7 @@
 
 **Pivot-IR** is a local-first Digital Forensics & Incident Response (DFIR) and Threat Hunting workbench designed around deterministic ingestion, cryptographic provenance, portable case bundles, and fail-closed security boundaries.
 
-> **Current Milestone:** Phase 5 — Hybrid External Integrations (Namespaced MCP, OSINT & Forensic Exporters).
+> **Current Milestone:** Phase 6 — Local-First Daemon API, Bootstrap Auth & Real-Time Streaming.
 
 ## Core Design Principles
 
@@ -80,9 +80,13 @@ pixi run pivot export <case-id> --format html
 pixi run pivot export <case-id> --format stix
 pixi run pivot export <case-id> --format timesketch-csv
 pixi run pivot import <case-id> /path/to/bundle.json --format stix
+
+# Local-first daemon API & transparent CLI proxy (single-writer DuckDB discipline)
+pixi run serve
+pixi run pivot serve --host 127.0.0.1 --port 8765 --open
 ```
 
-See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md), [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md), [Policy, CLI Wrappers & Pipelines](docs/user/policy-and-pipelines.md), [Agentic Hunts & Workflow Crystallization](docs/user/agent-hunts-and-crystallization.md), and [MCP Servers, OSINT & Forensic Exports](docs/user/mcp-osint-and-reports.md) for full CLI flags, environment variables, and hunt syntax.
+See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md), [Evidence Ingestion, Clock Skew & SQL Hunting](docs/user/ingestion-and-hunting.md), [Policy, CLI Wrappers & Pipelines](docs/user/policy-and-pipelines.md), [Agentic Hunts & Workflow Crystallization](docs/user/agent-hunts-and-crystallization.md), [MCP Servers, OSINT & Forensic Exports](docs/user/mcp-osint-and-reports.md), and [Local Daemon API & Remote Access](docs/user/daemon-and-remote-access.md) for full CLI flags, environment variables, and hunt syntax.
 
 ## Documentation
 
@@ -91,11 +95,13 @@ See [Quickstart & Secret Management](docs/user/quickstart-and-secrets.md), [Evid
 - **User Guide (Policy, Wrappers & Pipelines):** [docs/user/policy-and-pipelines.md](docs/user/policy-and-pipelines.md)
 - **User Guide (Agentic Hunts & Crystallization):** [docs/user/agent-hunts-and-crystallization.md](docs/user/agent-hunts-and-crystallization.md)
 - **User Guide (MCP, OSINT & Reports):** [docs/user/mcp-osint-and-reports.md](docs/user/mcp-osint-and-reports.md)
+- **User Guide (Local Daemon & Remote Access):** [docs/user/daemon-and-remote-access.md](docs/user/daemon-and-remote-access.md)
 - **Developer Architecture & Schema:** [docs/dev/architecture-and-schema.md](docs/dev/architecture-and-schema.md)
 - **Developer Guide (Writing Normalizers):** [docs/dev/writing-normalizers.md](docs/dev/writing-normalizers.md)
 - **Developer Guide (Writing Packs & Skills):** [docs/dev/writing-packs-and-skills.md](docs/dev/writing-packs-and-skills.md)
 - **Developer Guide (Runtime & Crystallization):** [docs/dev/runtime-and-crystallization.md](docs/dev/runtime-and-crystallization.md)
 - **Developer Guide (MCP, OSINT & Exporters):** [docs/dev/integrating-mcp-and-exporters.md](docs/dev/integrating-mcp-and-exporters.md)
+- **Developer Guide (Daemon API & Auth):** [docs/dev/daemon-api-and-auth.md](docs/dev/daemon-api-and-auth.md)
 - **Contributing & Quality Gates:** [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License

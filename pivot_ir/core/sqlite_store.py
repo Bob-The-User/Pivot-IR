@@ -1151,6 +1151,67 @@ class SQLiteCaseRepository:
             raise CaseIntegrityError(f"Finding disappeared during status update: {finding_id}")
         return self._row_to_finding(row)
 
+    def update_finding(
+        self,
+        finding_id: str,
+        *,
+        title: str | None = None,
+        summary: str | None = None,
+        confidence: float | None = None,
+        mitre_techniques: Sequence[str] | None = None,
+        supporting_queries: Sequence[str] | None = None,
+    ) -> Finding:
+        if confidence is not None and not (0.0 <= confidence <= 1.0):
+            raise CaseIntegrityError(
+                f"Finding confidence must be between 0.0 and 1.0, got {confidence}."
+            )
+        now_iso = format_utc_iso(utc_now())
+        with self.transaction():
+            row = self._conn.execute(
+                "SELECT * FROM findings WHERE id = ?",
+                (finding_id,),
+            ).fetchone()
+            if row is None:
+                raise CaseIntegrityError(f"Finding not found: {finding_id}")
+            current = self._row_to_finding(row)
+            new_title = title if title is not None else current.title
+            new_summary = summary if summary is not None else current.summary
+            new_confidence = confidence if confidence is not None else current.confidence
+            new_mitre = (
+                list(mitre_techniques)
+                if mitre_techniques is not None
+                else list(current.mitre_techniques)
+            )
+            new_queries = (
+                list(supporting_queries)
+                if supporting_queries is not None
+                else list(current.supporting_queries)
+            )
+            self._conn.execute(
+                """
+                UPDATE findings
+                SET title = ?, summary = ?, confidence = ?,
+                    mitre_techniques_json = ?, supporting_queries_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_title,
+                    new_summary,
+                    new_confidence,
+                    canonical_json(new_mitre),
+                    canonical_json(new_queries),
+                    now_iso,
+                    finding_id,
+                ),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM findings WHERE id = ?",
+                (finding_id,),
+            ).fetchone()
+        if updated is None:
+            raise CaseIntegrityError(f"Finding disappeared during update: {finding_id}")
+        return self._row_to_finding(updated)
+
     def upsert_note_report(self, note_report: NoteReport) -> NoteReport:
         allowed_prefix = "notes" if note_report.kind == NoteReportKind.NOTE else "reports"
         relpath = validate_confined_relpath(
@@ -1185,6 +1246,25 @@ class SQLiteCaseRepository:
                 ),
             )
         return normalized
+
+    def get_note_report(self, note_id: str) -> NoteReport | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM notes_reports WHERE id = ?",
+                (note_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return NoteReport(
+            id=str(row["id"]),
+            case_id=str(row["case_id"]),
+            kind=NoteReportKind(str(row["kind"])),
+            title=str(row["title"]),
+            relpath=str(row["relpath"]),
+            external_refs=json.loads(str(row["external_refs_json"])),
+            created_by=str(row["created_by"]),
+            updated_at=parse_utc_iso(str(row["updated_at"])),
+        )
 
     def list_notes_reports(self, case_id: str) -> list[NoteReport]:
         with self._lock:
@@ -1647,26 +1727,66 @@ class SQLiteCaseRepository:
                 "SELECT * FROM audit_log WHERE case_id = ? ORDER BY seq ASC",
                 (case_id,),
             ).fetchall()
-        return [
-            AuditEntry(
-                seq=int(r["seq"]),
-                case_id=str(r["case_id"]),
-                timestamp_utc=parse_utc_iso(str(r["timestamp_utc"])),
-                actor_id=str(r["actor_id"]),
-                action_type=str(r["action_type"]),
-                tool_name=str(r["tool_name"]) if r["tool_name"] is not None else None,
-                risk_tier=RiskTier(str(r["risk_tier"])) if r["risk_tier"] is not None else None,
-                policy_decision=(
-                    PolicyDecision(str(r["policy_decision"]))
-                    if r["policy_decision"] is not None
-                    else None
-                ),
-                payload=json.loads(str(r["payload_json"])),
-                prev_hash=str(r["prev_hash"]),
-                entry_hash=str(r["entry_hash"]),
-            )
-            for r in rows
-        ]
+        return [self._row_to_audit_entry(r) for r in rows]
+
+    def list_audit_entries_page(
+        self,
+        case_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        action_type: str | None = None,
+        actor_id: str | None = None,
+        policy_decision: PolicyDecision | None = None,
+        descending: bool = True,
+    ) -> tuple[list[AuditEntry], int]:
+        clauses: list[str] = ["case_id = ?"]
+        params: list[Any] = [case_id]
+        if action_type is not None:
+            clauses.append("action_type = ?")
+            params.append(action_type)
+        if actor_id is not None:
+            clauses.append("actor_id = ?")
+            params.append(actor_id)
+        if policy_decision is not None:
+            clauses.append("policy_decision = ?")
+            params.append(policy_decision.value)
+        where_sql = " AND ".join(clauses)
+        order_sql = "DESC" if descending else "ASC"
+        safe_limit = max(1, min(limit, 1000))
+        safe_offset = max(0, offset)
+        with self._lock:
+            count_row = self._conn.execute(
+                f"SELECT COUNT(*) FROM audit_log WHERE {where_sql}",  # noqa: S608
+                params,
+            ).fetchone()
+            total = int(count_row[0]) if count_row is not None else 0
+            rows = self._conn.execute(
+                f"SELECT * FROM audit_log WHERE {where_sql} "  # noqa: S608
+                f"ORDER BY seq {order_sql} LIMIT ? OFFSET ?",
+                [*params, safe_limit, safe_offset],
+            ).fetchall()
+        return [self._row_to_audit_entry(r) for r in rows], total
+
+    @staticmethod
+    def _row_to_audit_entry(r: sqlite3.Row) -> AuditEntry:
+        return AuditEntry(
+            seq=int(r["seq"]),
+            case_id=str(r["case_id"]),
+            timestamp_utc=parse_utc_iso(str(r["timestamp_utc"])),
+            actor_id=str(r["actor_id"]),
+            action_type=str(r["action_type"]),
+            tool_name=str(r["tool_name"]) if r["tool_name"] is not None else None,
+            risk_tier=RiskTier(str(r["risk_tier"])) if r["risk_tier"] is not None else None,
+            policy_decision=(
+                PolicyDecision(str(r["policy_decision"]))
+                if r["policy_decision"] is not None
+                else None
+            ),
+            payload=json.loads(str(r["payload_json"])),
+            prev_hash=str(r["prev_hash"]),
+            entry_hash=str(r["entry_hash"]),
+        )
 
     @staticmethod
     def _row_to_case(row: sqlite3.Row) -> Case:

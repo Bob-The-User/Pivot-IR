@@ -131,6 +131,17 @@ class MCPServerConfig(StrictModel):
         """Return the normalized underscore slug used in `mcp__<server_slug>__<tool_slug>`."""
         return self.name.replace("-", "_")
 
+    def get_tool_override(self, tool_name_or_slug: str) -> MCPToolOverrideConfig | None:
+        """Resolve a per-tool override by exact name or hyphen/underscore-normalized slug."""
+        exact = self.tools.get(tool_name_or_slug)
+        if exact is not None:
+            return exact
+        target_slug = tool_name_or_slug.replace("-", "_")
+        for key, override in self.tools.items():
+            if key.replace("-", "_") == target_slug:
+                return override
+        return None
+
     @model_validator(mode="after")
     def _validate_mcp_server(self) -> MCPServerConfig:
         if not _MCP_NAME_RE.fullmatch(self.name):
@@ -180,6 +191,19 @@ class OSINTConfig(StrictModel):
     urlhaus_secret: str = "urlhaus_api_key"  # noqa: S105
 
 
+class ServerConfig(StrictModel):
+    """Localhost daemon API, authentication TTL, and Host/Origin security configuration."""
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=0, le=65535)
+    bootstrap_ttl_seconds: int = Field(default=30, ge=5, le=300)
+    sse_ticket_ttl_seconds: int = Field(default=30, ge=5, le=300)
+    session_ttl_seconds: int = Field(default=43200, ge=60, le=86400)
+    allowed_origins: list[str] = Field(default_factory=list)
+    allowed_hosts: list[str] = Field(default_factory=list)
+    max_upload_bytes: int | None = Field(default=None, gt=0)
+
+
 class GlobalConfig(StrictModel):
     """Global Pivot-IR configuration resolved from defaults, `pivot.yaml`, and env vars."""
 
@@ -196,6 +220,7 @@ class GlobalConfig(StrictModel):
     agent: AgentDefaultsConfig = Field(default_factory=AgentDefaultsConfig)
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
     osint: OSINTConfig = Field(default_factory=OSINTConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
 
     @model_validator(mode="after")
     def _validate_unique_mcp_slugs(self) -> GlobalConfig:

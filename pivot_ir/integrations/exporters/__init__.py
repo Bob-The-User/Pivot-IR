@@ -103,7 +103,6 @@ def atomic_write_bytes(target_path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, target_path)
         _fsync_dir(parent)
     except Exception:

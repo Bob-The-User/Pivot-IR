@@ -619,7 +619,7 @@ class AgentToolBus:
                 server_slug, tool_slug = parts[1], parts[2]
                 for server in self._config.mcp_servers.values():
                     if server.server_slug == server_slug:
-                        override = server.tools.get(tool_slug)
+                        override = server.get_tool_override(tool_slug)
                         if override is not None:
                             return override.risk_tier
                         if server.default_risk_tier is not None:

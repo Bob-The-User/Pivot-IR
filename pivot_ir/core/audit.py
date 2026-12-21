@@ -184,15 +184,15 @@ class AuditLogger:
                 ),
             )
 
-        manifest = load_case_manifest(self._case_dir)
-        updated_manifest = manifest.model_copy(
-            update={
-                "audit_head_seq": seq,
-                "audit_head_hash": e_hash,
-                "updated_at": now,
-            }
-        )
-        write_case_manifest_atomic(self._case_dir, updated_manifest)
+            manifest = load_case_manifest(self._case_dir)
+            updated_manifest = manifest.model_copy(
+                update={
+                    "audit_head_seq": seq,
+                    "audit_head_hash": e_hash,
+                    "updated_at": now,
+                }
+            )
+            write_case_manifest_atomic(self._case_dir, updated_manifest)
 
         return AuditEntry(
             seq=seq,

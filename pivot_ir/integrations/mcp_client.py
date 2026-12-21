@@ -30,6 +30,7 @@ from pivot_ir.core.errors import MCPError, PolicyDeniedError
 from pivot_ir.core.models import (
     Artifact,
     IngestStatus,
+    PolicyDecision,
     RiskTier,
     StrictModel,
     ToolOutputPointer,
@@ -898,13 +899,24 @@ class MCPClientManager:
         # Gate A: Resolve enabled server config and pre-check policy before opening HTTP session
         server = self._get_server_for_tool(full_tool_name)
         if handle.case.offline_only and server.transport == "http":
-            raise PolicyDeniedError(
+            reason = (
                 f"HTTP MCP server {server.name!r} is prohibited while case offline_only=True."
             )
+            handle.audit.append(
+                handle.case.id,
+                actor_id,
+                "policy_denied",
+                tool_name=full_tool_name,
+                risk_tier=server.default_risk_tier or RiskTier.EXTERNAL_OSINT,
+                policy_decision=PolicyDecision.DENY,
+                payload={"reason": reason, "server": server.name, "stage": "pre_flight"},
+            )
+            handle.manifest = load_case_manifest(handle.case_dir)
+            raise PolicyDeniedError(reason)
         proposed_args = dict(arguments or {})
         if server.transport == "http":
             parts = full_tool_name.split("__", 2)
-            override = server.tools.get(parts[2])
+            override = server.get_tool_override(parts[2])
             pre_tier = override.risk_tier if override is not None else server.default_risk_tier
             pre_eval = self._policy.evaluate(
                 handle.case,
@@ -918,7 +930,21 @@ class MCPClientManager:
                     actor_id=actor_id,
                 ),
             )
-            if pre_eval.decision.value == "deny":
+            if pre_eval.decision == PolicyDecision.DENY:
+                handle.audit.append(
+                    handle.case.id,
+                    actor_id,
+                    "policy_denied",
+                    tool_name=full_tool_name,
+                    risk_tier=pre_tier or RiskTier.EXTERNAL_OSINT,
+                    policy_decision=PolicyDecision.DENY,
+                    payload={
+                        "reason": pre_eval.reason,
+                        "server": server.name,
+                        "stage": "pre_flight",
+                    },
+                )
+                handle.manifest = load_case_manifest(handle.case_dir)
                 raise PolicyDeniedError(pre_eval.reason)
 
         # Gate B: ALWAYS freshly fetch live tools/list from the active session

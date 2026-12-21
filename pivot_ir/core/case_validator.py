@@ -61,6 +61,7 @@ class CaseValidator:
         *,
         reset_proposals: bool = True,
         repair_view: bool = True,
+        duckdb_conn: duckdb.DuckDBPyConnection | None = None,
     ) -> ValidationReport:
         """Run all 4 fail-closed validation stages before mounting a case directory."""
         warnings, manifest = self._stage1_filesystem_and_manifest(case_dir)
@@ -73,6 +74,7 @@ class CaseValidator:
             case_dir,
             repair_view=repair_view,
             expected_case_id=manifest.case_id,
+            duckdb_conn=duckdb_conn,
         )
         self._stage4_audit_chain(case_dir, manifest)
 
@@ -320,12 +322,16 @@ class CaseValidator:
         *,
         repair_view: bool,
         expected_case_id: str | None = None,
+        duckdb_conn: duckdb.DuckDBPyConnection | None = None,
     ) -> None:
         duck_path = case_dir / "analytics.duckdb"
-        try:
-            conn = duckdb.connect(str(duck_path), config=dict(HARDENED_DUCKDB_CONFIG))
-        except duckdb.Error as exc:
-            raise CaseIntegrityError(f"Failed to open DuckDB store {duck_path}: {exc}") from exc
+        if duckdb_conn is not None:
+            conn = duckdb_conn.cursor()
+        else:
+            try:
+                conn = duckdb.connect(str(duck_path), config=dict(HARDENED_DUCKDB_CONFIG))
+            except duckdb.Error as exc:
+                raise CaseIntegrityError(f"Failed to open DuckDB store {duck_path}: {exc}") from exc
 
         try:
             tables = conn.execute(

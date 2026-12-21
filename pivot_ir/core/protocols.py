@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pivot_ir.core.models import (
     AgentRun,
@@ -26,6 +26,7 @@ from pivot_ir.core.models import (
     IngestStatus,
     NoteReport,
     PipelineRun,
+    PolicyDecision,
     Proposal,
     ProposalStatus,
     RunStatus,
@@ -171,8 +172,25 @@ class CaseRepository(Protocol):
         """Transition finding status (non-confirm transitions or internal state updates)."""
         ...
 
+    def update_finding(
+        self,
+        finding_id: str,
+        *,
+        title: str | None = None,
+        summary: str | None = None,
+        confidence: float | None = None,
+        mitre_techniques: Sequence[str] | None = None,
+        supporting_queries: Sequence[str] | None = None,
+    ) -> Finding:
+        """Update editable finding metadata without mutating finding `status`."""
+        ...
+
     def upsert_note_report(self, note_report: NoteReport) -> NoteReport:
         """Insert or update a note/report metadata record after path validation."""
+        ...
+
+    def get_note_report(self, note_id: str) -> NoteReport | None:
+        """Fetch a note or report metadata record by ID."""
         ...
 
     def list_notes_reports(self, case_id: str) -> list[NoteReport]:
@@ -304,6 +322,20 @@ class CaseRepository(Protocol):
         """Return all audit log entries for a case ordered by `seq ASC`."""
         ...
 
+    def list_audit_entries_page(
+        self,
+        case_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        action_type: str | None = None,
+        actor_id: str | None = None,
+        policy_decision: PolicyDecision | None = None,
+        descending: bool = True,
+    ) -> tuple[list[AuditEntry], int]:
+        """Return a filtered, paginated slice of `audit_log` entries and total matching count."""
+        ...
+
     def close(self) -> None:
         """Close the underlying repository connection."""
         ...
@@ -337,6 +369,27 @@ class TimelineStore(Protocol):
         offset: int = 0,
     ) -> list[EffectiveEvent]:
         """Query timeline events from `effective_events` ordered by `effective_timestamp_utc`."""
+        ...
+
+    def search_effective_events(
+        self,
+        case_id: str,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        artifact_id: str | None = None,
+        source_type: str | None = None,
+        severity: str | None = None,
+        host: str | None = None,
+        user_name: str | None = None,
+        process_name: str | None = None,
+        entity_id: str | None = None,
+        search: str | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        sort_dir: Literal["asc", "desc"] = "asc",
+    ) -> tuple[list[EffectiveEvent], int, dict[str, dict[str, int]]]:
+        """Search `effective_events` with bound filters, returning `(rows, total, facets)`."""
         ...
 
     def event_exists(self, case_id: str, event_id: str) -> bool:
