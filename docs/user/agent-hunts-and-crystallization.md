@@ -59,7 +59,7 @@ Whenever an agent requests a `local_sandbox` action (`core__ingest`, `cli__strin
    ```bash
    pivot approvals approve case_acme_1234 apr_... --by analyst
    # or edit arguments:
-   pivot approvals approve case_acme_1234 apr_... --args-json '{"target":"art_...","min_len":6}'
+   pivot approvals approve case_acme_1234 apr_... --args-json '{"artifact_id":"art_...","min_length":6}'
    # or deny (cancels the paused agent run and any linked pipeline run):
    pivot approvals deny case_acme_1234 apr_... --reason "out of scope"
    ```

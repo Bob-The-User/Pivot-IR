@@ -155,6 +155,10 @@ class CaseRepository(Protocol):
         """Link a finding to an entity in the case graph."""
         ...
 
+    def list_finding_entity_ids(self, finding_id: str) -> list[str]:
+        """List entity IDs linked to a finding ordered by `entity_id ASC`."""
+        ...
+
     def confirm_finding(self, finding_id: str, timeline_store: TimelineStore) -> Finding:
         """Confirm a finding only if it has at least one store-verified citation."""
         ...
@@ -341,6 +345,12 @@ class TimelineStore(Protocol):
 
     def existing_event_ids(self, case_id: str, event_ids: Sequence[str]) -> set[str]:
         """Return the subset of `event_ids` present in `case_id`."""
+        ...
+
+    def get_effective_events_by_ids(
+        self, case_id: str, event_ids: Sequence[str]
+    ) -> dict[str, EffectiveEvent]:
+        """Fetch `EffectiveEvent` records keyed by `event_id` in bounded chunks."""
         ...
 
     def count_events(self, case_id: str, *, artifact_id: str | None = None) -> int:

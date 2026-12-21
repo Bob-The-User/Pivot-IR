@@ -312,6 +312,37 @@ class DuckDBTimelineStore:
             cursor.close()
         return found
 
+    def get_effective_events_by_ids(
+        self, case_id: str, event_ids: Sequence[str]
+    ) -> dict[str, EffectiveEvent]:
+        unique_ids = list(dict.fromkeys(event_ids))
+        if not unique_ids:
+            return {}
+        results: dict[str, EffectiveEvent] = {}
+        cursor = self._conn.cursor()
+        try:
+            chunk_size = 500
+            for start in range(0, len(unique_ids), chunk_size):
+                chunk = unique_ids[start : start + chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                query = (
+                    "SELECT "  # noqa: S608
+                    "event_id, case_id, timestamp_utc, timestamp_raw, tz_assumed, "
+                    "source_type, event_category, action, summary, severity, "
+                    "host, user_name, process_name, src_ip, dst_ip, "
+                    "artifact_id, raw_offset, normalized_json, raw_preview, "
+                    "clock_skew_ms, effective_timestamp_utc "
+                    "FROM effective_events "
+                    f"WHERE case_id = ? AND event_id IN ({placeholders})"
+                )
+                rows = cursor.execute(query, [case_id, *chunk]).fetchall()
+                for r in rows:
+                    ev = self._row_to_effective_event(r)
+                    results[ev.event_id] = ev
+        finally:
+            cursor.close()
+        return results
+
     def count_events(self, case_id: str, *, artifact_id: str | None = None) -> int:
         cursor = self._conn.cursor()
         try:

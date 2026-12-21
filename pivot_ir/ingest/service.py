@@ -404,11 +404,57 @@ class IngestionService:
         total_edges = 0
 
         for art in targets:
+            # Skip raw non-timeline OSINT / MCP JSON sidecar blobs during full-case reindex.
+            if (
+                artifact_id is None
+                and format_name is None
+                and mapping_path is None
+                and art.metadata.get("artifact_role") in {"osint_response", "mcp_raw_output"}
+            ):
+                continue
+
             if not handle.artifacts.verify_artifact_file(art.stored_relpath, art.sha256):
                 raise CaseIntegrityError(
                     f"Sealed artifact file missing or tampered: {art.id} ({art.stored_relpath})"
                 )
             sealed_path = handle.case_dir / art.stored_relpath
+
+            # Preserve provenance-backed STIX 2.1 bundle entities and edges during reindex.
+            if (
+                format_name is None
+                and mapping_path is None
+                and art.normalizer_version.startswith("stix_bundle:")
+            ):
+                from pivot_ir.integrations.exporters.stix import reindex_stix_artifact
+
+                try:
+                    norm_art, ent_cnt, edg_cnt = reindex_stix_artifact(
+                        handle,
+                        art,
+                        actor_id=actor_id,
+                    )
+                except IngestionError:
+                    failed += 1
+                    if artifact_id is not None:
+                        raise
+                    continue
+                processed += 1
+                total_entities += ent_cnt
+                total_edges += edg_cnt
+                results.append(
+                    IngestResult(
+                        case_id=case_id,
+                        artifact=norm_art,
+                        normalizer_name="stix_bundle",
+                        normalizer_version=norm_art.normalizer_version,
+                        events_inserted=0,
+                        entities_extracted=ent_cnt,
+                        edges_created=edg_cnt,
+                        deduplicated=False,
+                    )
+                )
+                continue
+
             fallback_norm = (
                 art.normalizer_version.split(":", 1)[0]
                 if art.normalizer_version

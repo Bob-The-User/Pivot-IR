@@ -86,11 +86,13 @@ def default_registry() -> NormalizerRegistry:
     from pivot_ir.ingest.normalizers.jsonl import JsonlNormalizer
     from pivot_ir.ingest.normalizers.syslog_cef import SyslogCefNormalizer
     from pivot_ir.ingest.normalizers.text_eml import TextEmlNormalizer
+    from pivot_ir.integrations.exporters.timesketch import TimesketchNormalizer
 
     registry = NormalizerRegistry()
     registry.register(EvtxNormalizer())
     registry.register(CloudTrailNormalizer())
     registry.register(SyslogCefNormalizer())
+    registry.register(TimesketchNormalizer())
     registry.register(JsonlNormalizer())
     registry.register(CsvTsvNormalizer())
     registry.register(TextEmlNormalizer())

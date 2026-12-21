@@ -15,6 +15,7 @@ allowed_tools:
   - core__read_skill
   - core__list_artifacts
   - core__read_artifact_preview
+  - core__mitre_lookup
   - core__create_finding
   - core__add_finding_citation
   - core__confirm_finding

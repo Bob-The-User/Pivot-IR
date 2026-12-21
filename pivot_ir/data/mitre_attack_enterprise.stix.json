@@ -1,0 +1,2339 @@
+{
+  "id": "bundle--4430ec5e-21bc-5575-9d9e-d8f5f221a807",
+  "objects": [
+    {
+      "description": "Adversary is trying to gather information they can use to plan future operations.",
+      "external_references": [
+        {
+          "external_id": "TA0043",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0043/"
+        }
+      ],
+      "id": "x-mitre-tactic--f6a73198-c716-5434-ac24-ebe4f3844fed",
+      "name": "Reconnaissance",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "reconnaissance"
+    },
+    {
+      "description": "Adversary is trying to establish resources they can use to support operations.",
+      "external_references": [
+        {
+          "external_id": "TA0042",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0042/"
+        }
+      ],
+      "id": "x-mitre-tactic--67f179ae-1634-5217-8780-c74a3d580716",
+      "name": "Resource Development",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "resource-development"
+    },
+    {
+      "description": "Adversary is trying to get into your network.",
+      "external_references": [
+        {
+          "external_id": "TA0001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0001/"
+        }
+      ],
+      "id": "x-mitre-tactic--c7fa9184-7c7e-50e7-a751-78cdb7562d2a",
+      "name": "Initial Access",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "initial-access"
+    },
+    {
+      "description": "Adversary is trying to run malicious code.",
+      "external_references": [
+        {
+          "external_id": "TA0002",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0002/"
+        }
+      ],
+      "id": "x-mitre-tactic--9e6ce900-f21a-5587-9b5f-1cc8076cde77",
+      "name": "Execution",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "execution"
+    },
+    {
+      "description": "Adversary is trying to maintain their foothold.",
+      "external_references": [
+        {
+          "external_id": "TA0003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0003/"
+        }
+      ],
+      "id": "x-mitre-tactic--d286db2b-435f-5ce8-8cce-a1c00f8486e3",
+      "name": "Persistence",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "persistence"
+    },
+    {
+      "description": "Adversary is trying to gain higher-level permissions.",
+      "external_references": [
+        {
+          "external_id": "TA0004",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0004/"
+        }
+      ],
+      "id": "x-mitre-tactic--7cb72eb1-37ca-5a3c-bf2f-7c7ca7142835",
+      "name": "Privilege Escalation",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "privilege-escalation"
+    },
+    {
+      "description": "Adversary is trying to avoid being detected.",
+      "external_references": [
+        {
+          "external_id": "TA0005",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0005/"
+        }
+      ],
+      "id": "x-mitre-tactic--80a17b97-8aca-5061-b4b0-fba4f75a0f4e",
+      "name": "Defense Evasion",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "defense-evasion"
+    },
+    {
+      "description": "Adversary is trying to steal account names and passwords.",
+      "external_references": [
+        {
+          "external_id": "TA0006",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0006/"
+        }
+      ],
+      "id": "x-mitre-tactic--44e0314a-e7c8-54dc-940e-afafc4bf1531",
+      "name": "Credential Access",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "credential-access"
+    },
+    {
+      "description": "Adversary is trying to figure out your environment.",
+      "external_references": [
+        {
+          "external_id": "TA0007",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0007/"
+        }
+      ],
+      "id": "x-mitre-tactic--03786da3-7c8b-552a-ac80-cf5fd04bc377",
+      "name": "Discovery",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "discovery"
+    },
+    {
+      "description": "Adversary is trying to move through your environment.",
+      "external_references": [
+        {
+          "external_id": "TA0008",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0008/"
+        }
+      ],
+      "id": "x-mitre-tactic--d0c6f46d-7d8f-566b-911c-9e01f3f750aa",
+      "name": "Lateral Movement",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "lateral-movement"
+    },
+    {
+      "description": "Adversary is trying to gather data of interest to their goal.",
+      "external_references": [
+        {
+          "external_id": "TA0009",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0009/"
+        }
+      ],
+      "id": "x-mitre-tactic--4a644602-f531-51c5-b050-1df3e2a544bc",
+      "name": "Collection",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "collection"
+    },
+    {
+      "description": "Adversary is trying to communicate with compromised systems to control them.",
+      "external_references": [
+        {
+          "external_id": "TA0011",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0011/"
+        }
+      ],
+      "id": "x-mitre-tactic--8a0af813-1822-5bec-973b-4909e32c7466",
+      "name": "Command and Control",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "command-and-control"
+    },
+    {
+      "description": "Adversary is trying to steal data.",
+      "external_references": [
+        {
+          "external_id": "TA0010",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0010/"
+        }
+      ],
+      "id": "x-mitre-tactic--9287a48a-fed8-5c67-8ec7-77d52a92ce96",
+      "name": "Exfiltration",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "exfiltration"
+    },
+    {
+      "description": "Adversary is trying to manipulate, interrupt, or destroy your systems and data.",
+      "external_references": [
+        {
+          "external_id": "TA0040",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/tactics/TA0040/"
+        }
+      ],
+      "id": "x-mitre-tactic--0b04d4a2-e88c-5051-9897-8fa11704616e",
+      "name": "Impact",
+      "spec_version": "2.1",
+      "type": "x-mitre-tactic",
+      "x_mitre_shortname": "impact"
+    },
+    {
+      "description": "Adversaries may send phishing messages to gain access to victim systems.",
+      "external_references": [
+        {
+          "external_id": "T1566",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1566/"
+        }
+      ],
+      "id": "attack-pattern--4bbe8d62-8ea8-5060-8351-51d97a62c9ee",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        }
+      ],
+      "name": "Phishing",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may send spearphishing emails with a malicious attachment.",
+      "external_references": [
+        {
+          "external_id": "T1566.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1566/001/"
+        }
+      ],
+      "id": "attack-pattern--db4e931d-bc0f-5480-9b44-95d6b4d85f2b",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        }
+      ],
+      "name": "Spearphishing Attachment",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may send spearphishing emails with a malicious link.",
+      "external_references": [
+        {
+          "external_id": "T1566.002",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1566/002/"
+        }
+      ],
+      "id": "attack-pattern--2e7fabe5-04b7-5af8-a6f9-10d6811e9199",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        }
+      ],
+      "name": "Spearphishing Link",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may exploit vulnerabilities in Internet-facing software.",
+      "external_references": [
+        {
+          "external_id": "T1190",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1190/"
+        }
+      ],
+      "id": "attack-pattern--4bd10da7-602b-5acc-b9de-d133c6049c0b",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        }
+      ],
+      "name": "Exploit Public-Facing Application",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may leverage external-facing remote services such as VPNs or RDP.",
+      "external_references": [
+        {
+          "external_id": "T1133",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1133/"
+        }
+      ],
+      "id": "attack-pattern--27368bfa-26c9-5d39-8a6b-ab483a0362da",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        }
+      ],
+      "name": "External Remote Services",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may obtain and abuse credentials of existing accounts.",
+      "external_references": [
+        {
+          "external_id": "T1078",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1078/"
+        }
+      ],
+      "id": "attack-pattern--d6280e77-9a83-5dae-b367-db609970e617",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        }
+      ],
+      "name": "Valid Accounts",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may manipulate products or delivery mechanisms prior to receipt.",
+      "external_references": [
+        {
+          "external_id": "T1195",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1195/"
+        }
+      ],
+      "id": "attack-pattern--9b6d6780-385d-5b14-a543-407c9814dbff",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "initial-access"
+        }
+      ],
+      "name": "Supply Chain Compromise",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse command and script interpreters to execute commands.",
+      "external_references": [
+        {
+          "external_id": "T1059",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/"
+        }
+      ],
+      "id": "attack-pattern--a09de399-b307-5541-8285-b2cc08d53418",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Command and Scripting Interpreter",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows",
+        "Network"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse PowerShell commands and scripts for execution.",
+      "external_references": [
+        {
+          "external_id": "T1059.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/001/"
+        }
+      ],
+      "id": "attack-pattern--75f8eaa4-04ef-5ee7-bd77-e51293ca3552",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "PowerShell",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse the Windows command shell cmd.exe for execution.",
+      "external_references": [
+        {
+          "external_id": "T1059.003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/003/"
+        }
+      ],
+      "id": "attack-pattern--e709358b-1c7c-5e60-abc4-88add6191d29",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Windows Command Shell",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse Unix shell commands and scripts for execution.",
+      "external_references": [
+        {
+          "external_id": "T1059.004",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/004/"
+        }
+      ],
+      "id": "attack-pattern--b69c0478-e60a-5a71-a8b7-5827632e83aa",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Unix Shell",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse Visual Basic (VBScript/VBA) for execution.",
+      "external_references": [
+        {
+          "external_id": "T1059.005",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/005/"
+        }
+      ],
+      "id": "attack-pattern--e5cb57e8-4ff8-58d9-bbaa-433d94cbb146",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Visual Basic",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse Python commands and scripts for execution.",
+      "external_references": [
+        {
+          "external_id": "T1059.006",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/006/"
+        }
+      ],
+      "id": "attack-pattern--3462f0df-ca15-5041-9119-0a861002b106",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Python",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse various implementations of JavaScript for execution.",
+      "external_references": [
+        {
+          "external_id": "T1059.007",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1059/007/"
+        }
+      ],
+      "id": "attack-pattern--c54216bb-947e-54d6-9124-a0754f73469a",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "JavaScript",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may rely upon user execution of a malicious file.",
+      "external_references": [
+        {
+          "external_id": "T1204.002",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1204/002/"
+        }
+      ],
+      "id": "attack-pattern--c458f998-5027-5686-b6d3-edce11c390b3",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Malicious File",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse WMI to execute malicious commands and payloads.",
+      "external_references": [
+        {
+          "external_id": "T1047",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1047/"
+        }
+      ],
+      "id": "attack-pattern--9f4e31ec-abf2-5b29-aae4-7b41176cde78",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        }
+      ],
+      "name": "Windows Management Instrumentation",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse task scheduling functionality for execution or persistence.",
+      "external_references": [
+        {
+          "external_id": "T1053",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1053/"
+        }
+      ],
+      "id": "attack-pattern--d91e5623-a550-5619-895e-e5e451cafb7a",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Scheduled Task/Job",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse the cron utility to schedule recurring malicious tasks.",
+      "external_references": [
+        {
+          "external_id": "T1053.003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1053/003/"
+        }
+      ],
+      "id": "attack-pattern--53fb16f5-3a44-5f36-8414-239c8e1a7da0",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Cron",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse Windows Task Scheduler to execute programs at startup or schedules.",
+      "external_references": [
+        {
+          "external_id": "T1053.005",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1053/005/"
+        }
+      ],
+      "id": "attack-pattern--5988ad63-d458-588c-80dc-b81359808d7f",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "execution"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Scheduled Task",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may achieve persistence by adding a program to a startup folder or Run key.",
+      "external_references": [
+        {
+          "external_id": "T1547.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1547/001/"
+        }
+      ],
+      "id": "attack-pattern--7a0cd888-a76f-5bd9-83b1-395469929a2a",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Registry Run Keys / Startup Folder",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may create or modify Windows services to repeatedly execute malicious payloads.",
+      "external_references": [
+        {
+          "external_id": "T1543.003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1543/003/"
+        }
+      ],
+      "id": "attack-pattern--17f7df5d-d991-53cd-abf1-baed88e0ec87",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Windows Service",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may create or modify systemd services to execute malicious payloads.",
+      "external_references": [
+        {
+          "external_id": "T1543.002",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1543/002/"
+        }
+      ],
+      "id": "attack-pattern--7e6962cc-be1b-5a83-bd05-4ca0043dadc0",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Systemd Service",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux"
+      ]
+    },
+    {
+      "description": "Adversaries may manipulate accounts to maintain or elevate access.",
+      "external_references": [
+        {
+          "external_id": "T1098",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1098/"
+        }
+      ],
+      "id": "attack-pattern--aa52388f-2279-5a54-9b05-b6b0bb8aaadd",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Account Manipulation",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may create an account to maintain access to victim systems.",
+      "external_references": [
+        {
+          "external_id": "T1136",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1136/"
+        }
+      ],
+      "id": "attack-pattern--f72acda5-b178-5d79-b6a3-5bfe576dd3ef",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        }
+      ],
+      "name": "Create Account",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may backdoor web servers with web shells for persistent access.",
+      "external_references": [
+        {
+          "external_id": "T1505.003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1505/003/"
+        }
+      ],
+      "id": "attack-pattern--753a4664-9d87-5446-8b39-637105e958d2",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "persistence"
+        }
+      ],
+      "name": "Web Shell",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may circumvent mechanisms designed to control elevated privileges.",
+      "external_references": [
+        {
+          "external_id": "T1548",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1548/"
+        }
+      ],
+      "id": "attack-pattern--3a1befa4-ff03-5f16-b546-65a9b054b5d2",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Abuse Elevation Control Mechanism",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may bypass UAC mechanisms to elevate process privileges.",
+      "external_references": [
+        {
+          "external_id": "T1548.002",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1548/002/"
+        }
+      ],
+      "id": "attack-pattern--dda96dc5-bd4a-562e-bd97-5015fd57bf03",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Bypass User Account Control",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may inject code into processes to evade defenses and elevate privileges.",
+      "external_references": [
+        {
+          "external_id": "T1055",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1055/"
+        }
+      ],
+      "id": "attack-pattern--eaef396e-bc46-5496-b2f0-3a9fec365de1",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        },
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Process Injection",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may exploit software vulnerabilities to elevate privileges.",
+      "external_references": [
+        {
+          "external_id": "T1068",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1068/"
+        }
+      ],
+      "id": "attack-pattern--22691cd6-635b-59b0-8e57-c289b678760c",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "privilege-escalation"
+        }
+      ],
+      "name": "Exploitation for Privilege Escalation",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may make an executable or script difficult to discover or analyze.",
+      "external_references": [
+        {
+          "external_id": "T1027",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1027/"
+        }
+      ],
+      "id": "attack-pattern--64cfd80f-65c7-5523-b15c-123b6f447723",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Obfuscated Files or Information",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may obfuscate commands and arguments to evade detection.",
+      "external_references": [
+        {
+          "external_id": "T1027.010",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1027/010/"
+        }
+      ],
+      "id": "attack-pattern--13571c5c-07ee-50e3-94ea-f114a96d2d46",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Command Obfuscation",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may decode or deobfuscate encoded payloads at runtime.",
+      "external_references": [
+        {
+          "external_id": "T1140",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1140/"
+        }
+      ],
+      "id": "attack-pattern--e37eaae7-a96f-5e00-ac05-d7cf677736a6",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Deobfuscate/Decode Files or Information",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may delete or modify artifacts generated within systems to remove evidence.",
+      "external_references": [
+        {
+          "external_id": "T1070",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1070/"
+        }
+      ],
+      "id": "attack-pattern--af0b400f-d6cb-5d61-b1d1-bf07242cb312",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Indicator Removal",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may clear Windows Event Logs to hide the activity of an intrusion.",
+      "external_references": [
+        {
+          "external_id": "T1070.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1070/001/"
+        }
+      ],
+      "id": "attack-pattern--ff99d6fc-8582-5d90-b45c-ac53384ed2ce",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Clear Windows Event Logs",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may delete files left behind by the actions of their intrusion activity.",
+      "external_references": [
+        {
+          "external_id": "T1070.004",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1070/004/"
+        }
+      ],
+      "id": "attack-pattern--98f41741-4aac-55e3-b684-3b363cf9544b",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "File Deletion",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Containers",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may bypass process and signature defenses by proxying execution through trusted binaries.",
+      "external_references": [
+        {
+          "external_id": "T1218",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1218/"
+        }
+      ],
+      "id": "attack-pattern--71f35e6b-6422-5fac-b658-b26f57045241",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "System Binary Proxy Execution",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse rundll32.exe to proxy execution of malicious DLLs.",
+      "external_references": [
+        {
+          "external_id": "T1218.011",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1218/011/"
+        }
+      ],
+      "id": "attack-pattern--fbbf70f5-0a48-5bb7-b618-df7c6a5c136d",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Rundll32",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse mshta.exe to proxy execution of malicious .hta files.",
+      "external_references": [
+        {
+          "external_id": "T1218.005",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1218/005/"
+        }
+      ],
+      "id": "attack-pattern--40bf8d52-82f6-5c41-a2bb-5e99489d5cfd",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Mshta",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse regsvr32.exe to proxy execution of malicious scripts or DLLs.",
+      "external_references": [
+        {
+          "external_id": "T1218.010",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1218/010/"
+        }
+      ],
+      "id": "attack-pattern--bf7aa178-da0e-5702-bf38-e141a63196a4",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Regsvr32",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may modify or disable security tools to avoid detection.",
+      "external_references": [
+        {
+          "external_id": "T1562.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1562/001/"
+        }
+      ],
+      "id": "attack-pattern--856a8740-6dc2-5798-9594-bea5b6fa56a5",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Disable or Modify Tools",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may manipulate features of artifacts to make them appear legitimate.",
+      "external_references": [
+        {
+          "external_id": "T1036",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1036/"
+        }
+      ],
+      "id": "attack-pattern--15936094-9921-5516-89e5-2eaab49f5adc",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "defense-evasion"
+        }
+      ],
+      "name": "Masquerading",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to dump credentials to obtain account login material.",
+      "external_references": [
+        {
+          "external_id": "T1003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1003/"
+        }
+      ],
+      "id": "attack-pattern--e80807ba-89a7-5c45-b67f-363af19412b1",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "credential-access"
+        }
+      ],
+      "name": "OS Credential Dumping",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to access credential material stored in LSASS memory.",
+      "external_references": [
+        {
+          "external_id": "T1003.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1003/001/"
+        }
+      ],
+      "id": "attack-pattern--a15fbd9c-6981-5b3b-aba4-b71fe6192919",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "credential-access"
+        }
+      ],
+      "name": "LSASS Memory",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to access or create a copy of the Active Directory NTDS.dit file.",
+      "external_references": [
+        {
+          "external_id": "T1003.003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1003/003/"
+        }
+      ],
+      "id": "attack-pattern--7500c40b-5f16-58ba-a243-121f5c5ddd9f",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "credential-access"
+        }
+      ],
+      "name": "NTDS",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may use brute force techniques to gain access to accounts.",
+      "external_references": [
+        {
+          "external_id": "T1110",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1110/"
+        }
+      ],
+      "id": "attack-pattern--a599cabb-1d49-52b5-85a7-11d255af1e5f",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "credential-access"
+        }
+      ],
+      "name": "Brute Force",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may abuse Kerberos TGS requests to crack service account passwords offline.",
+      "external_references": [
+        {
+          "external_id": "T1558.003",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1558/003/"
+        }
+      ],
+      "id": "attack-pattern--e967104f-46a2-5272-82c3-e5714c888d92",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "credential-access"
+        }
+      ],
+      "name": "Kerberoasting",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may search compromised systems for insecurely stored credentials.",
+      "external_references": [
+        {
+          "external_id": "T1552.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1552/001/"
+        }
+      ],
+      "id": "attack-pattern--4c6fbb99-c292-55bf-b064-ab5f97bbe1a7",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "credential-access"
+        }
+      ],
+      "name": "Credentials In Files",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to get detailed information about the operating system and hardware.",
+      "external_references": [
+        {
+          "external_id": "T1082",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1082/"
+        }
+      ],
+      "id": "attack-pattern--5843e817-f64a-5a79-b3e4-1e928d2d2c4b",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "System Information Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "IaaS",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to get a listing of valid accounts or email addresses.",
+      "external_references": [
+        {
+          "external_id": "T1087",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1087/"
+        }
+      ],
+      "id": "attack-pattern--a1c1dd36-ee59-5d43-9d5f-158d8f78b159",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "Account Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may look for details about the network configuration and settings.",
+      "external_references": [
+        {
+          "external_id": "T1016",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1016/"
+        }
+      ],
+      "id": "attack-pattern--f083b5d6-61ec-58bb-90d4-ab66503e8d1e",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "System Network Configuration Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "IaaS",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to get a listing of other systems by IP, hostname, or domain.",
+      "external_references": [
+        {
+          "external_id": "T1018",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1018/"
+        }
+      ],
+      "id": "attack-pattern--21e8ba2f-6d98-5ab2-bc24-22bd0d030658",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "Remote System Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to get a listing of network connections to or from the host.",
+      "external_references": [
+        {
+          "external_id": "T1049",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1049/"
+        }
+      ],
+      "id": "attack-pattern--604b105d-91d7-53aa-9445-f7f678d23b52",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "System Network Connections Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "IaaS",
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to get information about running processes on a system.",
+      "external_references": [
+        {
+          "external_id": "T1057",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1057/"
+        }
+      ],
+      "id": "attack-pattern--3650a819-7393-516a-be26-d6993d7a1bed",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "Process Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may enumerate files and directories to understand the environment.",
+      "external_references": [
+        {
+          "external_id": "T1083",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1083/"
+        }
+      ],
+      "id": "attack-pattern--92eed655-549b-503c-9f04-2f86e5e33b3d",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "File and Directory Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may attempt to discover group and permission settings.",
+      "external_references": [
+        {
+          "external_id": "T1069",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1069/"
+        }
+      ],
+      "id": "attack-pattern--f5995b54-8e15-5c89-989d-d0f468b3790a",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "discovery"
+        }
+      ],
+      "name": "Permission Groups Discovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may use Valid Accounts to log into a service that accepts remote connections.",
+      "external_references": [
+        {
+          "external_id": "T1021",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1021/"
+        }
+      ],
+      "id": "attack-pattern--5bec9786-d367-5439-85e3-8381176ab150",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "lateral-movement"
+        }
+      ],
+      "name": "Remote Services",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may use Valid Accounts to log into a computer using RDP.",
+      "external_references": [
+        {
+          "external_id": "T1021.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1021/001/"
+        }
+      ],
+      "id": "attack-pattern--ff400647-7c00-551a-8d86-51535f891285",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "lateral-movement"
+        }
+      ],
+      "name": "Remote Desktop Protocol",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may use Valid Accounts to interact with remote network shares over SMB.",
+      "external_references": [
+        {
+          "external_id": "T1021.002",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1021/002/"
+        }
+      ],
+      "id": "attack-pattern--65c6ec06-24e1-57fb-85af-e9ca2560dd5e",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "lateral-movement"
+        }
+      ],
+      "name": "SMB/Windows Admin Shares",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may use Valid Accounts to log into remote machines using SSH.",
+      "external_references": [
+        {
+          "external_id": "T1021.004",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1021/004/"
+        }
+      ],
+      "id": "attack-pattern--50169b79-fbcd-53a3-8c36-51ba07b3a497",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "lateral-movement"
+        }
+      ],
+      "name": "SSH",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "macOS",
+        "Network"
+      ]
+    },
+    {
+      "description": "Adversaries may use Valid Accounts to interact with remote systems using WinRM.",
+      "external_references": [
+        {
+          "external_id": "T1021.006",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1021/006/"
+        }
+      ],
+      "id": "attack-pattern--8a6ca446-7ae4-5b00-9bb6-f4a865d94bf3",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "lateral-movement"
+        }
+      ],
+      "name": "Windows Remote Management",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Windows"
+      ]
+    },
+    {
+      "description": "Adversaries may transfer tools or files between systems within a compromised environment.",
+      "external_references": [
+        {
+          "external_id": "T1570",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1570/"
+        }
+      ],
+      "id": "attack-pattern--3fa33f98-6f62-5734-b3d7-de707304cbdc",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "lateral-movement"
+        }
+      ],
+      "name": "Lateral Tool Transfer",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may compress and/or encrypt collected data prior to exfiltration.",
+      "external_references": [
+        {
+          "external_id": "T1560",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1560/"
+        }
+      ],
+      "id": "attack-pattern--20bd1d3b-cd93-5490-9d91-7df5c1292e8a",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "collection"
+        }
+      ],
+      "name": "Archive Collected Data",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may search local system sources to find files of interest.",
+      "external_references": [
+        {
+          "external_id": "T1005",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1005/"
+        }
+      ],
+      "id": "attack-pattern--a22c8339-bd85-51a9-a4bd-3ab7dbfd0d49",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "collection"
+        }
+      ],
+      "name": "Data from Local System",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may target user email to collect sensitive information.",
+      "external_references": [
+        {
+          "external_id": "T1114",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1114/"
+        }
+      ],
+      "id": "attack-pattern--995ca203-eb12-5957-9569-05c1d45f7752",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "collection"
+        }
+      ],
+      "name": "Email Collection",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Windows",
+        "SaaS"
+      ]
+    },
+    {
+      "description": "Adversaries may communicate using OSI application layer protocols to avoid detection.",
+      "external_references": [
+        {
+          "external_id": "T1071",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1071/"
+        }
+      ],
+      "id": "attack-pattern--2415dbee-b36f-5d17-8687-ef96762ef119",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Application Layer Protocol",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may communicate using HTTP/HTTPS web protocols to blend in with traffic.",
+      "external_references": [
+        {
+          "external_id": "T1071.001",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1071/001/"
+        }
+      ],
+      "id": "attack-pattern--79ee4254-bb84-584f-a8f0-8aefaf50dd8c",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Web Protocols",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may communicate using DNS protocol to avoid detection.",
+      "external_references": [
+        {
+          "external_id": "T1071.004",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1071/004/"
+        }
+      ],
+      "id": "attack-pattern--18c75217-37fa-5c4a-aca6-5ad6a58a1cc1",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "DNS",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may transfer tools or other files from an external system into a compromised environment.",
+      "external_references": [
+        {
+          "external_id": "T1105",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1105/"
+        }
+      ],
+      "id": "attack-pattern--1595928d-fe74-5f5e-8acb-fdd1b28c8c09",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Ingress Tool Transfer",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may tunnel network communications to and from a victim system within a separate protocol.",
+      "external_references": [
+        {
+          "external_id": "T1572",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1572/"
+        }
+      ],
+      "id": "attack-pattern--5019ee04-6190-5364-ba90-a9ed8f205a64",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Protocol Tunneling",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may employ a known encryption algorithm to conceal C2 traffic.",
+      "external_references": [
+        {
+          "external_id": "T1573",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1573/"
+        }
+      ],
+      "id": "attack-pattern--b59aa80a-9f90-5a68-ad5b-feb0ff9b48f2",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Encrypted Channel",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may use a non-application layer protocol such as raw TCP/UDP or ICMP.",
+      "external_references": [
+        {
+          "external_id": "T1095",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1095/"
+        }
+      ],
+      "id": "attack-pattern--cdf3361e-3001-56d3-9b40-5f617de3c2e2",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Non-Application Layer Protocol",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Network",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may use legitimate desktop support and remote access software.",
+      "external_references": [
+        {
+          "external_id": "T1219",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1219/"
+        }
+      ],
+      "id": "attack-pattern--2f3ed3cf-f2a2-53a3-9344-4f636047c0c6",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "command-and-control"
+        }
+      ],
+      "name": "Remote Access Software",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may steal data by exfiltrating it over an existing C2 channel.",
+      "external_references": [
+        {
+          "external_id": "T1041",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1041/"
+        }
+      ],
+      "id": "attack-pattern--dca60989-e4b1-55b8-bca2-9e7a0c8c1d9b",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "exfiltration"
+        }
+      ],
+      "name": "Exfiltration Over C2 Channel",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may steal data by exfiltrating it over a different protocol than C2.",
+      "external_references": [
+        {
+          "external_id": "T1048",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1048/"
+        }
+      ],
+      "id": "attack-pattern--3166ff31-8f79-5c1f-afee-0f169400ccfa",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "exfiltration"
+        }
+      ],
+      "name": "Exfiltration Over Alternative Protocol",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may use an existing legitimate external Web service to exfiltrate data.",
+      "external_references": [
+        {
+          "external_id": "T1567",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1567/"
+        }
+      ],
+      "id": "attack-pattern--e1548898-7454-56e1-bfa2-15b7dcca2c1f",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "exfiltration"
+        }
+      ],
+      "name": "Exfiltration Over Web Service",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may encrypt data on target systems to interrupt availability.",
+      "external_references": [
+        {
+          "external_id": "T1486",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1486/"
+        }
+      ],
+      "id": "attack-pattern--5741c060-5638-58c7-9210-cbf0d55bb1b8",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "impact"
+        }
+      ],
+      "name": "Data Encrypted for Impact",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may stop or disable services on a system to render them unavailable.",
+      "external_references": [
+        {
+          "external_id": "T1489",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1489/"
+        }
+      ],
+      "id": "attack-pattern--822b6f63-8b9e-5e7d-a94f-34ecb0d3de34",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "impact"
+        }
+      ],
+      "name": "Service Stop",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may delete or remove built-in data and turn off recovery features.",
+      "external_references": [
+        {
+          "external_id": "T1490",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1490/"
+        }
+      ],
+      "id": "attack-pattern--84a055c9-ce7c-544a-8d47-4b98dcb749dc",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "impact"
+        }
+      ],
+      "name": "Inhibit System Recovery",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    },
+    {
+      "description": "Adversaries may destroy data and files on specific systems or in large numbers.",
+      "external_references": [
+        {
+          "external_id": "T1485",
+          "source_name": "mitre-attack",
+          "url": "https://attack.mitre.org/techniques/T1485/"
+        }
+      ],
+      "id": "attack-pattern--dce636a7-0740-57c2-b996-34fe561aeff1",
+      "kill_chain_phases": [
+        {
+          "kill_chain_name": "mitre-attack",
+          "phase_name": "impact"
+        }
+      ],
+      "name": "Data Destruction",
+      "spec_version": "2.1",
+      "type": "attack-pattern",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_platforms": [
+        "Containers",
+        "IaaS",
+        "Linux",
+        "Windows",
+        "macOS"
+      ]
+    }
+  ],
+  "type": "bundle"
+}

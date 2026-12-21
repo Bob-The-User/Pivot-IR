@@ -4,13 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import re
-import socket
-import ssl
-import typing
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import Any, Final, Literal, Protocol, runtime_checkable
-from urllib.parse import quote, urlsplit
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal, Protocol, runtime_checkable
+from urllib.parse import quote
 
 import httpcore
 import httpx
@@ -21,28 +17,32 @@ from pivot_ir.core.case_manager import CaseHandle
 from pivot_ir.core.config import GlobalConfig, LLMProviderConfig
 from pivot_ir.core.errors import LLMError
 from pivot_ir.core.models import RiskTier, StrictModel
+from pivot_ir.core.net import (
+    IPResolver,
+    build_ssrf_guarded_client,
+)
+from pivot_ir.core.net import (
+    SSRFGuardedNetworkBackend as _SharedSSRFGuardedNetworkBackend,
+)
+from pivot_ir.core.net import (
+    SSRFGuardedTransport as _SharedSSRFGuardedTransport,
+)
+from pivot_ir.core.net import (
+    validate_outbound_url as _shared_validate_outbound_url,
+)
+from pivot_ir.core.net import (
+    validate_resolved_ip as _shared_validate_resolved_ip,
+)
 from pivot_ir.core.protocols import SecretStore
 from pivot_ir.core.secrets import get_secret_store
 from pivot_ir.policy.engine import PolicyEngine, PolicyRequest
 from pivot_ir.runtime.sanitizer import ReversibleSanitizer
 
-_CGNAT_NET: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
-_CTRL_URL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
-
-IPResolver = Callable[[str, int], Sequence[str]]
-
-
-def _default_resolve_ips(host: str, port: int) -> list[str]:
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise LLMError(f"DNS resolution failed for {host!r}:{port}: {exc}") from exc
-    ips: list[str] = []
-    for _family, _type, _proto, _canon, sockaddr in infos:
-        addr = sockaddr[0]
-        if isinstance(addr, str) and addr not in ips:
-            ips.append(addr)
-    return ips
+__all__ = [
+    "IPResolver",
+    "SSRFGuardedNetworkBackend",
+    "validate_outbound_url",
+]
 
 
 def _validate_resolved_ip(
@@ -51,174 +51,61 @@ def _validate_resolved_ip(
     host: str,
     allow_local: bool,
 ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    try:
-        parsed = ipaddress.ip_address(raw_ip)
-    except ValueError as exc:
-        raise LLMError(f"Invalid resolved IP {raw_ip!r} for host {host!r}.") from exc
-
-    effective: ipaddress.IPv4Address | ipaddress.IPv6Address = parsed
-    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
-        effective = parsed.ipv4_mapped
-
-    # Always blocked even when allow_local=True (cloud metadata, link-local, multicast, etc.).
-    if (
-        effective.is_link_local
-        or effective.is_multicast
-        or effective.is_unspecified
-        or effective.is_reserved
-    ):
-        raise LLMError(
-            f"Outbound LLM target {host!r} resolved to prohibited IP {effective}."
-        )
-
-    if not allow_local:
-        if effective.is_loopback or effective.is_private:
-            raise LLMError(
-                f"Outbound LLM target {host!r} resolved to private/loopback IP {effective} "
-                "(set is_local=True only for explicitly configured local models)."
-            )
-        if isinstance(effective, ipaddress.IPv4Address) and effective in _CGNAT_NET:
-            raise LLMError(
-                f"Outbound LLM target {host!r} resolved to CGNAT IP {effective}."
-            )
-    return effective
+    return _shared_validate_resolved_ip(
+        raw_ip,
+        host=host,
+        allow_local=allow_local,
+        error_cls=LLMError,
+    )
 
 
 def validate_outbound_url(
     url: str,
     *,
     allow_local: bool = False,
+    allow_local_target: tuple[str, int] | None = None,
     resolver: IPResolver | None = None,
 ) -> str:
     """Validate an outbound LLM endpoint URL against SSRF and metadata-IP attacks."""
-    if not url or _CTRL_URL_RE.search(url) is not None:
-        raise LLMError(f"Invalid outbound LLM URL: {url!r}")
-    parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"}:
-        raise LLMError(
-            f"Unsupported URL scheme {parts.scheme!r} for LLM endpoint; expected http/https."
-        )
-    if parts.username is not None or parts.password is not None:
-        raise LLMError("Embedded credentials in LLM endpoint URLs are prohibited.")
-    host = parts.hostname
-    if not host:
-        raise LLMError(f"LLM endpoint URL missing hostname: {url!r}")
-
-    port = parts.port
-    if port is None:
-        port = 443 if parts.scheme == "https" else 80
-
-    active_resolver = resolver or _default_resolve_ips
-    resolved_ips = list(active_resolver(host, port))
-    if not resolved_ips:
-        raise LLMError(f"DNS resolution returned no addresses for {host!r}.")
-    for raw_ip in resolved_ips:
-        _validate_resolved_ip(raw_ip, host=host, allow_local=allow_local)
-    return url
+    return _shared_validate_outbound_url(
+        url,
+        allow_local=allow_local,
+        allow_local_target=allow_local_target,
+        resolver=resolver,
+        error_cls=LLMError,
+    )
 
 
-class SSRFGuardedNetworkBackend(httpcore.NetworkBackend):
+class SSRFGuardedNetworkBackend(_SharedSSRFGuardedNetworkBackend):
     """`httpcore.NetworkBackend` enforcing connect-time IP pinning against DNS rebinding."""
 
     def __init__(
         self,
         *,
         allow_local: bool = False,
+        allow_local_target: tuple[str, int] | None = None,
         resolver: IPResolver | None = None,
         inner: httpcore.NetworkBackend | None = None,
     ) -> None:
-        self._allow_local = allow_local
-        self._resolver = resolver or _default_resolve_ips
-        self._inner = inner or httpcore.SyncBackend()
-
-    def connect_tcp(
-        self,
-        host: str,
-        port: int,
-        timeout: float | None = None,
-        local_address: str | None = None,
-        socket_options: typing.Iterable[typing.Any] | None = None,
-    ) -> httpcore.NetworkStream:
-        """Resolve, validate against SSRF ranges, and connect directly to the pinned IP."""
-        resolved_ips = list(self._resolver(host, port))
-        if not resolved_ips:
-            raise LLMError(f"DNS resolution returned no addresses for {host!r}.")
-        validated_ips = [
-            _validate_resolved_ip(raw_ip, host=host, allow_local=self._allow_local)
-            for raw_ip in resolved_ips
-        ]
-        # Connect directly to the first validated IP literal (preserving TLS SNI separately).
-        pinned_ip = str(validated_ips[0])
-        return self._inner.connect_tcp(
-            pinned_ip,
-            port,
-            timeout=timeout,
-            local_address=local_address,
-            socket_options=socket_options,
+        super().__init__(
+            allow_local=allow_local,
+            allow_local_target=allow_local_target,
+            resolver=resolver,
+            inner=inner,
+            error_cls=LLMError,
         )
 
-    def connect_unix_socket(
-        self,
-        path: str,
-        timeout: float | None = None,
-        socket_options: typing.Iterable[typing.Any] | None = None,
-    ) -> httpcore.NetworkStream:
-        """Block Unix domain sockets for outbound LLM clients."""
-        raise LLMError("Unix domain socket connections are prohibited for outbound LLM calls.")
 
-    def sleep(self, seconds: float) -> None:
-        self._inner.sleep(seconds)
-
-
-class _CoreResponseStream(httpx.SyncByteStream):
-    def __init__(self, core_response: httpcore.Response) -> None:
-        self._core_response = core_response
-
-    def __iter__(self) -> Iterator[bytes]:
-        yield from self._core_response.iter_stream()
-
-    def close(self) -> None:
-        self._core_response.close()
-
-
-class _SSRFGuardedTransport(httpx.BaseTransport):
-    def __init__(
-        self,
-        *,
-        allow_local: bool = False,
-        resolver: IPResolver | None = None,
-        ssl_context: ssl.SSLContext | None = None,
-    ) -> None:
-        backend = SSRFGuardedNetworkBackend(allow_local=allow_local, resolver=resolver)
-        self._pool = httpcore.ConnectionPool(
-            ssl_context=ssl_context or httpx.create_ssl_context(),
-            network_backend=backend,
-        )
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        core_req = httpcore.Request(
-            method=request.method,
-            url=httpcore.URL(
-                scheme=request.url.raw_scheme,
-                host=request.url.raw_host,
-                port=request.url.port,
-                target=request.url.raw_path,
-            ),
-            headers=request.headers.raw,
-            content=request.stream,
-            extensions=request.extensions,
-        )
-        core_resp = self._pool.handle_request(core_req)
-        return httpx.Response(
-            status_code=core_resp.status,
-            headers=core_resp.headers,
-            stream=_CoreResponseStream(core_resp),
-            extensions=core_resp.extensions,
-            request=request,
-        )
-
-    def close(self) -> None:
-        self._pool.close()
+def _SSRFGuardedTransport(
+    *,
+    allow_local: bool = False,
+    resolver: IPResolver | None = None,
+) -> _SharedSSRFGuardedTransport:
+    return _SharedSSRFGuardedTransport(
+        allow_local=allow_local,
+        resolver=resolver,
+        error_cls=LLMError,
+    )
 
 
 def _build_http_client(
@@ -227,14 +114,12 @@ def _build_http_client(
     transport: httpx.BaseTransport | None = None,
     resolver: IPResolver | None = None,
 ) -> httpx.Client:
-    active_transport = transport or _SSRFGuardedTransport(
+    return build_ssrf_guarded_client(
         allow_local=bool(profile.is_local),
+        timeout_seconds=profile.timeout_seconds,
+        transport=transport,
         resolver=resolver,
-    )
-    return httpx.Client(
-        transport=active_transport,
-        timeout=profile.timeout_seconds,
-        follow_redirects=False,
+        error_cls=LLMError,
     )
 
 
@@ -1210,6 +1095,7 @@ class LLMRouter:
         self._config = config
         self._policy = policy_engine or PolicyEngine()
         self._secret_store = secret_store
+        self._resolver = resolver
         self._adapters: dict[str, LLMProvider] = {
             "openai_compatible": OpenAICompatibleAdapter(transport=transport, resolver=resolver),
             "anthropic": AnthropicAdapter(transport=transport, resolver=resolver),
@@ -1294,7 +1180,11 @@ class LLMRouter:
 
         # Gate 3: SSRF URL validation (skip only for in-memory mock)
         if profile.provider != "mock":
-            validate_outbound_url(profile.base_url, allow_local=is_local)
+            validate_outbound_url(
+                profile.base_url,
+                allow_local=is_local,
+                resolver=self._resolver,
+            )
 
         # Gate 4: Load API key strictly at call time from SecretStore
         api_key: str | None = None

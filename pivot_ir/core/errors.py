@@ -108,3 +108,19 @@ class AgentRuntimeError(PivotIRError):
 
 class CrystallizationError(PivotIRError):
     """Raised when workflow proposal staging, validation, or promotion fails."""
+
+
+class MCPError(PivotIRError):
+    """Raised when MCP server configuration, transport, framing, or tool calls fail."""
+
+
+class OSINTError(PivotIRError):
+    """Raised when OSINT enrichment configuration, provider calls, or parsing fail."""
+
+
+class ExportError(PivotIRError):
+    """Raised when report, STIX, or Timesketch export/import confinement or checks fail."""
+
+
+class MitreDataError(PivotIRError):
+    """Raised when offline MITRE ATT&CK STIX snapshot verification or parsing fails."""

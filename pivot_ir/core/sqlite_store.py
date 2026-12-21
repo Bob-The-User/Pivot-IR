@@ -1017,6 +1017,15 @@ class SQLiteCaseRepository:
                 (finding_id, entity_id),
             )
 
+    def list_finding_entity_ids(self, finding_id: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT entity_id FROM finding_entities "
+                "WHERE finding_id = ? ORDER BY entity_id ASC",
+                (finding_id,),
+            ).fetchall()
+        return [str(r["entity_id"]) for r in rows]
+
     def _citation_exists(
         self,
         case_id: str,

@@ -13,6 +13,7 @@ allowed_tools:
   - core__read_skill
   - core__list_artifacts
   - core__read_artifact_preview
+  - core__mitre_lookup
   - hunt__timeline_overview
   - hunt__top_network_indicators
   - hunt__suspicious_process_activity

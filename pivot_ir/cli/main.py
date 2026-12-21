@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import typer
 
@@ -39,6 +39,12 @@ from pivot_ir.crystallize.analyzer import TraceAnalyzer
 from pivot_ir.crystallize.promoter import ProposalPromoter
 from pivot_ir.ingest.service import IngestionService
 from pivot_ir.integrations.cli_wrapper import CLIWrapperRunner, resolve_wrapper_binary
+from pivot_ir.integrations.exporters.report import export_report
+from pivot_ir.integrations.exporters.stix import export_stix_bundle, import_stix_bundle
+from pivot_ir.integrations.exporters.timesketch import export_timesketch, import_timesketch
+from pivot_ir.integrations.mcp_client import MCPClientManager
+from pivot_ir.integrations.mitre import MitreAttackIndex, sync_mitre_snapshot
+from pivot_ir.integrations.osint import OSINTEnrichmentService
 from pivot_ir.packs.loader import PackLoader
 from pivot_ir.pipelines.runner import PipelineRunner
 from pivot_ir.policy.engine import PolicyEngine
@@ -93,6 +99,18 @@ proposals_app = typer.Typer(
     help="Analyze traces and manage quarantined workflow crystallization proposals.",
     no_args_is_help=True,
 )
+mcp_app = typer.Typer(
+    help="Inspect and test configured namespaced MCP servers.",
+    no_args_is_help=True,
+)
+mitre_app = typer.Typer(
+    help="Query the offline SHA-256-pinned MITRE ATT&CK Enterprise index.",
+    no_args_is_help=True,
+)
+data_app = typer.Typer(
+    help="Manage offline SHA-256-pinned reference datasets.",
+    no_args_is_help=True,
+)
 
 app.add_typer(case_app, name="case")
 app.add_typer(secret_app, name="secret")
@@ -102,6 +120,9 @@ app.add_typer(packs_app, name="packs")
 app.add_typer(pipeline_app, name="pipeline")
 app.add_typer(approvals_app, name="approvals")
 app.add_typer(proposals_app, name="proposals")
+app.add_typer(mcp_app, name="mcp")
+app.add_typer(mitre_app, name="mitre")
+app.add_typer(data_app, name="data")
 
 
 def _version_callback(value: bool) -> None:
@@ -1394,7 +1415,13 @@ def hunt_case(
         registry = PackLoader(config).load()
         mgr = CaseManager(config)
         router = LLMRouter(config)
-        runtime = AgentRuntime(config, registry, router)
+        runtime = AgentRuntime(
+            config,
+            registry,
+            router,
+            mcp_manager=MCPClientManager(config),
+            osint_service=OSINTEnrichmentService(config),
+        )
 
         with mgr.open_case(case, cases_dir=cases_dir) as handle:
             if resume_run_id is not None:
@@ -1418,6 +1445,7 @@ def hunt_case(
             )
 
         if result.pending_approval_id is not None:
+            safe_case = _sanitize_terminal_text(case)
             pause_payload = {
                 "status": RunStatus.AWAITING_APPROVAL.value,
                 "agent_run_id": result.run.id,
@@ -1425,7 +1453,7 @@ def hunt_case(
                 "tool_name": pending_approval.tool_name if pending_approval else None,
                 "proposed_args": pending_approval.proposed_args if pending_approval else {},
                 "resume_command": (
-                    f"pivot hunt {case} --resume {result.run.id} "
+                    f"pivot hunt {safe_case} --resume {result.run.id} "
                     f"--approval-id {result.pending_approval_id}"
                 ),
             }
@@ -1449,7 +1477,10 @@ def hunt_case(
                         ),
                         err=True,
                     )
-                typer.echo(f"  Resume: {pause_payload['resume_command']}", err=True)
+                typer.echo(
+                    f"  Resume: {_sanitize_terminal_text(str(pause_payload['resume_command']))}",
+                    err=True,
+                )
             raise typer.Exit(code=2)
 
         if as_json:
@@ -1669,5 +1700,381 @@ def proposals_reject(
             typer.echo(
                 f"REJECTED: {updated.id} name={_sanitize_terminal_text(updated.name)}"
             )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@mcp_app.command("list")
+def mcp_list(
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """List configured MCP servers (without exposing secrets or auth headers)."""
+    try:
+        config = load_global_config()
+        rows = [
+            {
+                "name": srv.name,
+                "server_slug": srv.server_slug,
+                "transport": srv.transport,
+                "enabled": srv.enabled,
+                "is_local": srv.is_local,
+                "default_risk_tier": (
+                    srv.default_risk_tier.value if srv.default_risk_tier else None
+                ),
+                "has_secret_ref": bool(srv.api_key_secret or srv.env_secrets),
+                "tool_overrides": sorted(srv.tools.keys()),
+            }
+            for _k, srv in sorted(config.mcp_servers.items())
+        ]
+        if as_json:
+            _emit_json(rows)
+            return
+        if not rows:
+            typer.echo("No MCP servers configured.")
+            return
+        for row in rows:
+            tier_label = str(row["default_risk_tier"] or "external_osint(default)")
+            typer.echo(
+                f"{_sanitize_terminal_text(row['name'])}  "
+                f"slug={_sanitize_terminal_text(row['server_slug'])}  "
+                f"transport={row['transport']}  "
+                f"enabled={row['enabled']}  "
+                f"default_tier={tier_label}"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@mcp_app.command("test")
+def mcp_test(
+    server: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Probe a configured MCP server and print discovered namespaced tools."""
+    try:
+        config = load_global_config()
+        mgr = MCPClientManager(config)
+        health = mgr.health_check(server)
+        if as_json:
+            _emit_json(health.model_dump(mode="json"))
+        else:
+            status_lbl = "OK" if health.ok else "FAILED"
+            typer.echo(
+                f"MCP {status_lbl}: {_sanitize_terminal_text(health.server_name)} "
+                f"transport={health.transport} tools={health.tool_count}"
+            )
+            if health.protocol_version:
+                typer.echo(f"  protocol_version={_sanitize_terminal_text(health.protocol_version)}")
+            if health.error:
+                typer.echo(f"  error={_sanitize_terminal_text(health.error)}", err=True)
+            for tool in health.tools:
+                typer.echo(
+                    f"  - {_sanitize_terminal_text(tool.full_name)}  "
+                    f"tier={tool.risk_tier.value}  hash={tool.tool_schema_hash[:12]}..."
+                )
+        if not health.ok:
+            raise typer.Exit(code=1)
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@mitre_app.command("lookup")
+def mitre_lookup(
+    query: Annotated[str, typer.Argument(help="ATT&CK ID (e.g. T1059.001, TA0002) or keyword.")],
+    tactic: Annotated[
+        str | None,
+        typer.Option("--tactic", help="Filter by tactic ID or shortname (e.g. TA0002, execution)."),
+    ] = None,
+    platform: Annotated[
+        str | None,
+        typer.Option("--platform", help="Filter by platform (e.g. Windows, Linux)."),
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", min=1, max=50)] = 10,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Search the offline SHA-256-pinned MITRE ATT&CK Enterprise index."""
+    try:
+        config = load_global_config()
+        index = MitreAttackIndex.load(config)
+        results = index.search(query, tactic=tactic, platform=platform, limit=limit)
+        if as_json:
+            _emit_json([r.model_dump(mode="json") for r in results])
+            return
+        if not results:
+            typer.echo("No matching MITRE ATT&CK entries.")
+            return
+        for item in results:
+            tactics_str = ",".join(item.tactics) or "-"
+            plats_str = ",".join(item.platforms) or "-"
+            typer.echo(
+                f"{item.attack_id:10s} [{item.kind:12s}] "
+                f"{_sanitize_terminal_text(item.name)}  "
+                f"(tactics={_sanitize_terminal_text(tactics_str)} "
+                f"platforms={_sanitize_terminal_text(plats_str)})"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@data_app.command("sync-mitre")
+def data_sync_mitre(
+    sha256: Annotated[
+        str,
+        typer.Option("--sha256", help="Expected 64-hex SHA-256 pin of the STIX 2.1 snapshot."),
+    ],
+    source_file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Local MITRE ATT&CK STIX 2.1 JSON file path."),
+    ] = None,
+    url: Annotated[
+        str | None,
+        typer.Option("--url", help="HTTPS URL to fetch the STIX 2.1 snapshot from."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Verify and install an updated MITRE ATT&CK Enterprise STIX 2.1 snapshot offline."""
+    try:
+        config = load_global_config()
+        dest_path, digest = sync_mitre_snapshot(
+            config,
+            source_file=source_file,
+            url=url,
+            expected_sha256=sha256,
+        )
+        if as_json:
+            _emit_json({"path": str(dest_path), "sha256": digest})
+        else:
+            typer.echo(
+                f"MITRE SYNCED: {_sanitize_terminal_text(dest_path)} (sha256={digest})"
+            )
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("enrich")
+def enrich_entity(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    entity: Annotated[str, typer.Argument(help="Entity ID, '<kind>:<value>', or raw IOC.")],
+    provider: Annotated[
+        str,
+        typer.Option(
+            "--provider",
+            help="OSINT provider: dns_rdap, threatfox, urlhaus, abuseipdb, virustotal.",
+        ),
+    ] = "dns_rdap",
+    approval_id: Annotated[
+        str | None,
+        typer.Option("--approval-id", help="Approved HITL approval ID if required."),
+    ] = None,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Enrich an observable using a TLP-gated, OpSec-checked OSINT provider."""
+    try:
+        config = load_global_config()
+        mgr = CaseManager(config)
+        service = OSINTEnrichmentService(config)
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            res = service.enrich(
+                handle,
+                entity,
+                provider_name=provider,
+                approval_id=approval_id,
+            )
+        if as_json:
+            _emit_json(res.model_dump(mode="json"))
+        else:
+            typer.echo(
+                f"ENRICHED: {res.provider} entity={res.entity_id} "
+                f"kind={res.kind} value={_sanitize_terminal_text(res.canonical_value)} "
+                f"verdict={res.verdict.value}"
+            )
+            typer.echo(f"  {_sanitize_terminal_text(res.summary)}")
+            typer.echo(f"  artifact_id={res.artifact_id} sha256={res.artifact_sha256[:16]}...")
+    except ApprovalRequiredError as exc:
+        safe_case = _sanitize_terminal_text(case)
+        safe_entity = _sanitize_terminal_text(entity)
+        resume_cmd = (
+            f"pivot enrich {safe_case} {safe_entity} "
+            f"--provider {_sanitize_terminal_text(provider)} "
+            f"--approval-id {exc.approval_id}"
+        )
+        if as_json:
+            _emit_json(
+                {
+                    "status": RunStatus.AWAITING_APPROVAL.value,
+                    "approval_id": exc.approval_id,
+                    "message": str(exc),
+                    "resume_command": resume_cmd,
+                }
+            )
+        else:
+            typer.echo(
+                f"APPROVAL REQUIRED: {exc.approval_id}  {_sanitize_terminal_text(exc)}",
+                err=True,
+            )
+            typer.echo(f"  Resume: {resume_cmd}", err=True)
+        raise typer.Exit(code=2) from exc
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("export")
+def export_case(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    fmt: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            "-f",
+            help="Export format: md, html, stix, timesketch-jsonl, timesketch-csv.",
+        ),
+    ] = "md",
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output", "-o", help="Destination path (case paths must be under reports/)."
+        ),
+    ] = None,
+    title: Annotated[
+        str | None,
+        typer.Option("--title", help="Custom report title (for md/html)."),
+    ] = None,
+    raw_iocs: Annotated[
+        bool,
+        typer.Option("--raw-iocs", help="Disable automatic IOC defanging in md/html reports."),
+    ] = False,
+    allow_broken_citations: Annotated[
+        bool,
+        typer.Option(
+            "--allow-broken-citations",
+            help="Emit warning banner instead of failing on broken citations.",
+        ),
+    ] = False,
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Export a cited IR report, STIX 2.1 bundle, or Timesketch timeline."""
+    try:
+        config = load_global_config()
+        mgr = CaseManager(config)
+        fmt_key = fmt.strip().lower()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            if fmt_key in {"md", "markdown", "html"}:
+                target_fmt: Literal["md", "html"] = "html" if fmt_key == "html" else "md"
+                rep_res = export_report(
+                    handle,
+                    fmt=target_fmt,
+                    output_path=output,
+                    title=title,
+                    defang_iocs=not raw_iocs,
+                    strict_citations=not allow_broken_citations,
+                )
+                payload = rep_res.model_dump(mode="json")
+                msg = (
+                    f"EXPORTED {target_fmt.upper()}: "
+                    f"{_sanitize_terminal_text(rep_res.output_path)} "
+                    f"findings={rep_res.findings_count} citations={rep_res.citations_count}"
+                )
+            elif fmt_key == "stix":
+                stix_res = export_stix_bundle(handle, output_path=output)
+                payload = stix_res.model_dump(mode="json")
+                msg = (
+                    f"EXPORTED STIX 2.1: {_sanitize_terminal_text(stix_res.output_path)} "
+                    f"objects={stix_res.object_count} marking={stix_res.tlp_marking_id}"
+                )
+            elif fmt_key in {"timesketch-jsonl", "timesketch-csv"}:
+                ts_fmt: Literal["jsonl", "csv"] = "csv" if fmt_key == "timesketch-csv" else "jsonl"
+                ts_res = export_timesketch(handle, output_path=output, fmt=ts_fmt)
+                payload = ts_res.model_dump(mode="json")
+                msg = (
+                    f"EXPORTED TIMESKETCH ({ts_fmt.upper()}): "
+                    f"{_sanitize_terminal_text(ts_res.output_path)} "
+                    f"events={ts_res.events_exported}"
+                )
+            else:
+                raise PivotIRError(
+                    f"Unsupported export format {fmt!r}. "
+                    "Expected: md, html, stix, timesketch-jsonl, timesketch-csv."
+                )
+        if as_json:
+            _emit_json(payload)
+        else:
+            typer.echo(msg)
+    except PivotIRError as exc:
+        _fail(exc)
+
+
+@app.command("import")
+def import_case_data(
+    case: Annotated[str, typer.Argument(help="Case ID, name, or directory path.")],
+    source_file: Annotated[
+        Path, typer.Argument(help="STIX 2.1 JSON or Timesketch file to import.")
+    ],
+    fmt: Annotated[
+        str,
+        typer.Option("--format", "-f", help="Import format: stix, timesketch."),
+    ] = "stix",
+    cases_dir: Annotated[
+        Path | None,
+        typer.Option("--cases-dir", help="Directory containing portable cases."),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Import a STIX 2.1 bundle or Timesketch JSONL/CSV timeline with full provenance."""
+    try:
+        config = load_global_config()
+        mgr = CaseManager(config)
+        fmt_key = fmt.strip().lower()
+        with mgr.open_case(case, cases_dir=cases_dir) as handle:
+            if fmt_key == "stix":
+                stix_res = import_stix_bundle(handle, source_file)
+                payload = stix_res.model_dump(mode="json")
+                msg = (
+                    f"IMPORTED STIX 2.1: artifact={stix_res.artifact_id} "
+                    f"entities={stix_res.entities_imported} edges={stix_res.edges_imported}"
+                )
+            elif fmt_key == "timesketch":
+                ts_res = import_timesketch(handle, source_file)
+                payload = ts_res.model_dump(mode="json")
+                msg = (
+                    f"IMPORTED TIMESKETCH: artifact={ts_res.artifact.id} "
+                    f"events={ts_res.events_inserted} entities={ts_res.entities_extracted}"
+                )
+            else:
+                raise PivotIRError(
+                    f"Unsupported import format {fmt!r}. Expected: stix, timesketch."
+                )
+        if as_json:
+            _emit_json(payload)
+        else:
+            typer.echo(msg)
     except PivotIRError as exc:
         _fail(exc)

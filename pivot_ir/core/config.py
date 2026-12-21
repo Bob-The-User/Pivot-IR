@@ -3,15 +3,41 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import yaml
 from pydantic import Field, model_validator
 
 from pivot_ir.core.errors import PivotIRError, SecretStoreError
-from pivot_ir.core.models import StrictModel, TLPLevel
+from pivot_ir.core.models import RiskTier, StrictModel, TLPLevel
+
+_MCP_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_RESERVED_MCP_SLUGS: Final[frozenset[str]] = frozenset({"core", "hunt", "cli", "osint", "mcp"})
+_DANGEROUS_ENV_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "BASH_ENV",
+        "ENV",
+    }
+)
+_CREDENTIAL_HEADER_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "x-api-key",
+        "x-apikey",
+        "api-key",
+        "apikey",
+        "key",
+    }
+)
 
 
 class SecretsConfig(StrictModel):
@@ -68,6 +94,92 @@ class AgentDefaultsConfig(StrictModel):
     max_preview_bytes: int = Field(default=4096, ge=256, le=65_536)
 
 
+class MCPToolOverrideConfig(StrictModel):
+    """Per-tool policy and normalization override for a configured MCP server."""
+
+    risk_tier: RiskTier = RiskTier.EXTERNAL_OSINT
+    uploads_raw_artifact: bool = False
+    is_hash_only_osint: bool = False
+    output_normalizer: str | None = None
+    output_filename_ext: str = ".json"
+    pack_requires_hitl: bool = False
+
+
+class MCPServerConfig(StrictModel):
+    """Configuration for a namespaced `stdio` or Streamable HTTP MCP server."""
+
+    name: str
+    transport: Literal["stdio", "http"]
+    enabled: bool = True
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env_allowlist: dict[str, str] = Field(default_factory=dict)
+    env_secrets: dict[str, str] = Field(default_factory=dict)
+    url: str = ""
+    is_local: bool = False
+    auth_header: str = "Authorization"
+    auth_scheme: str = "Bearer"
+    api_key_secret: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    default_risk_tier: RiskTier | None = None
+    timeout_seconds: float = Field(default=30.0, gt=0, le=300.0)
+    max_output_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    tools: dict[str, MCPToolOverrideConfig] = Field(default_factory=dict)
+
+    @property
+    def server_slug(self) -> str:
+        """Return the normalized underscore slug used in `mcp__<server_slug>__<tool_slug>`."""
+        return self.name.replace("-", "_")
+
+    @model_validator(mode="after")
+    def _validate_mcp_server(self) -> MCPServerConfig:
+        if not _MCP_NAME_RE.fullmatch(self.name):
+            raise ValueError(
+                f"Invalid MCP server name {self.name!r}; expected ^[a-z0-9][a-z0-9_-]{{0,63}}$."
+            )
+        if self.server_slug in _RESERVED_MCP_SLUGS:
+            raise ValueError(
+                f"MCP server name {self.name!r} maps to reserved slug {self.server_slug!r}."
+            )
+        if self.transport == "stdio":
+            cmd = self.command.strip()
+            if not cmd or cmd.startswith("-"):
+                raise ValueError(
+                    f"stdio MCP server {self.name!r} requires a non-empty command "
+                    "not starting with '-'."
+                )
+            if self.url.strip():
+                raise ValueError(f"stdio MCP server {self.name!r} must not set 'url'.")
+            for key in (*self.env_allowlist.keys(), *self.env_secrets.keys()):
+                if key.upper() in _DANGEROUS_ENV_KEYS:
+                    raise ValueError(
+                        f"MCP server {self.name!r} cannot override dangerous env var {key!r}."
+                    )
+        else:
+            if not self.url.strip():
+                raise ValueError(f"http MCP server {self.name!r} requires a non-empty 'url'.")
+            if self.command.strip():
+                raise ValueError(f"http MCP server {self.name!r} must not set 'command'.")
+            for hdr in self.headers:
+                if hdr.strip().lower() in _CREDENTIAL_HEADER_NAMES:
+                    raise ValueError(
+                        f"http MCP server {self.name!r} must not set plaintext credential header "
+                        f"{hdr!r} in config; use 'api_key_secret' instead."
+                    )
+        return self
+
+
+class OSINTConfig(StrictModel):
+    """Settings and `SecretStore` key names for built-in TLP-gated OSINT enrichers."""
+
+    timeout_seconds: float = Field(default=20.0, gt=0, le=120.0)
+    max_response_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    virustotal_secret: str = "virustotal_api_key"  # noqa: S105
+    abuseipdb_secret: str = "abuseipdb_api_key"  # noqa: S105
+    threatfox_secret: str = "threatfox_api_key"  # noqa: S105
+    urlhaus_secret: str = "urlhaus_api_key"  # noqa: S105
+
+
 class GlobalConfig(StrictModel):
     """Global Pivot-IR configuration resolved from defaults, `pivot.yaml`, and env vars."""
 
@@ -82,6 +194,21 @@ class GlobalConfig(StrictModel):
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     agent: AgentDefaultsConfig = Field(default_factory=AgentDefaultsConfig)
+    mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
+    osint: OSINTConfig = Field(default_factory=OSINTConfig)
+
+    @model_validator(mode="after")
+    def _validate_unique_mcp_slugs(self) -> GlobalConfig:
+        seen: dict[str, str] = {}
+        for key, server in self.mcp_servers.items():
+            slug = server.server_slug
+            if slug in seen:
+                raise ValueError(
+                    f"Duplicate normalized MCP server_slug {slug!r} "
+                    f"for servers {seen[slug]!r} and {key!r}."
+                )
+            seen[slug] = key
+        return self
 
     def resolved_vault_path(self) -> Path:
         """Return the effective path for the encrypted local vault file."""

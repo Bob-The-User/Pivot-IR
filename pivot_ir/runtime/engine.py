@@ -7,7 +7,7 @@ import os
 import secrets
 import stat
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
@@ -23,6 +23,9 @@ from pivot_ir.core.errors import (
     ApprovalRequiredError,
     CaseIntegrityError,
     CitationIntegrityError,
+    MCPError,
+    MitreDataError,
+    OSINTError,
     PackError,
     PipelineError,
     PivotIRError,
@@ -33,6 +36,7 @@ from pivot_ir.core.errors import (
 from pivot_ir.core.models import (
     AgentRun,
     ApprovalStatus,
+    Case,
     CitationTargetType,
     EntityVerdict,
     Finding,
@@ -51,6 +55,9 @@ from pivot_ir.core.sql_sandbox import run_sql_hunt, validate_hunt_sql
 from pivot_ir.core.sqlite_store import validate_confined_relpath
 from pivot_ir.ingest.service import IngestionService
 from pivot_ir.integrations.cli_wrapper import CLIWrapperRunner
+from pivot_ir.integrations.mcp_client import MCPClientManager
+from pivot_ir.integrations.mitre import MitreAttackIndex
+from pivot_ir.integrations.osint import OSINTEnrichmentService
 from pivot_ir.packs.loader import PackRegistry
 from pivot_ir.packs.schemas import AgentDefinition
 from pivot_ir.pipelines.runner import PipelineRunner
@@ -288,6 +295,22 @@ _CORE_TOOL_SPECS: Final[dict[str, tuple[RiskTier, LLMToolSpec]]] = {
             },
         ),
     ),
+    "core__mitre_lookup": (
+        RiskTier.LOCAL_READ,
+        LLMToolSpec(
+            name="core__mitre_lookup",
+            description="Search the offline SHA-256-pinned MITRE ATT&CK Enterprise index.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "tactic": {"type": "string"},
+                    "platform": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                },
+            },
+        ),
+    ),
     "core__create_finding": (
         RiskTier.LOCAL_READ,
         LLMToolSpec(
@@ -410,6 +433,16 @@ def _pack_hash_for_agent(registry: PackRegistry, agent_def: AgentDefinition) -> 
     return sha256_tuple("agent_def", agent_def.name, agent_def.sha256)
 
 
+def _is_tool_allowed(tool_name: str, allowed_tools: Sequence[str]) -> bool:
+    """Return True if `tool_name` matches an exact entry or trailing-`*` prefix wildcard."""
+    for pattern in allowed_tools:
+        if pattern == tool_name:
+            return True
+        if pattern.endswith("*") and len(pattern) > 1 and tool_name.startswith(pattern[:-1]):
+            return True
+    return False
+
+
 class AgentToolBus:
     """Pointer-First, policy-gated tool dispatcher exposed to Pivot-IR agents."""
 
@@ -423,6 +456,9 @@ class AgentToolBus:
         cli_runner: CLIWrapperRunner | None = None,
         pipeline_runner: PipelineRunner | None = None,
         fencer: UntrustedFencer | None = None,
+        mcp_manager: MCPClientManager | None = None,
+        osint_service: OSINTEnrichmentService | None = None,
+        mitre_index: MitreAttackIndex | None = None,
     ) -> None:
         self._config = config
         self._registry = registry
@@ -441,19 +477,36 @@ class AgentToolBus:
             cli_runner=self._cli_runner,
         )
         self._fencer = fencer or UntrustedFencer()
+        self._mcp_manager = mcp_manager
+        self._osint_service = osint_service
+        self._mitre_index = mitre_index
 
-    def build_tool_specs(self, agent_def: AgentDefinition) -> list[LLMToolSpec]:
+    @property
+    def pipeline_runner(self) -> PipelineRunner:
+        """Return the configured `PipelineRunner` instance."""
+        return self._pipeline_runner
+
+    def build_tool_specs(
+        self,
+        agent_def: AgentDefinition,
+        *,
+        case: Case | None = None,
+    ) -> list[LLMToolSpec]:
         """Return strictly the JSON-Schema specs permitted by `agent_def.allowed_tools`."""
         specs: list[LLMToolSpec] = []
         seen: set[str] = set()
-        for tool_name in agent_def.allowed_tools:
-            if tool_name in seen:
-                continue
-            seen.add(tool_name)
-            if tool_name in _CORE_TOOL_SPECS:
-                specs.append(_CORE_TOOL_SPECS[tool_name][1])
-            elif tool_name.startswith("hunt__"):
-                hunt_name = tool_name[len("hunt__") :]
+        mcp_cache: dict[str, list[Any]] = {}
+
+        def _append(spec: LLMToolSpec) -> None:
+            if spec.name not in seen:
+                seen.add(spec.name)
+                specs.append(spec)
+
+        for entry in agent_def.allowed_tools:
+            if entry in _CORE_TOOL_SPECS:
+                _append(_CORE_TOOL_SPECS[entry][1])
+            elif entry.startswith("hunt__"):
+                hunt_name = entry[len("hunt__") :]
                 hunt = self._registry.hunts.get(hunt_name)
                 if hunt is not None:
                     props = {
@@ -461,9 +514,9 @@ class AgentToolBus:
                         for p in hunt.params
                     }
                     req = [p.name for p in hunt.params if p.required and p.default is None]
-                    specs.append(
+                    _append(
                         LLMToolSpec(
-                            name=tool_name,
+                            name=entry,
                             description=hunt.description or f"Run SQL hunt {hunt_name}.",
                             parameters={
                                 "type": "object",
@@ -472,8 +525,8 @@ class AgentToolBus:
                             },
                         )
                     )
-            elif tool_name.startswith("cli__"):
-                wrapper_name = tool_name[len("cli__") :]
+            elif entry.startswith("cli__"):
+                wrapper_name = entry[len("cli__") :]
                 wrapper = self._registry.wrappers.get(wrapper_name)
                 if wrapper is not None:
                     props = {
@@ -481,9 +534,9 @@ class AgentToolBus:
                         for p in wrapper.params
                     }
                     req = [p.name for p in wrapper.params if p.required and p.default is None]
-                    specs.append(
+                    _append(
                         LLMToolSpec(
-                            name=tool_name,
+                            name=entry,
                             description=wrapper.description or f"Run CLI wrapper {wrapper_name}.",
                             parameters={
                                 "type": "object",
@@ -492,6 +545,54 @@ class AgentToolBus:
                             },
                         )
                     )
+            elif entry.startswith("osint__") and self._osint_service is not None:
+                providers = self._osint_service.providers
+                if entry == "osint__*":
+                    targets = list(sorted(providers.keys()))
+                else:
+                    prov_name = entry[len("osint__") :]
+                    targets = [prov_name] if prov_name in providers else []
+                for prov_name in targets:
+                    prov = providers[prov_name]
+                    kinds_str = ", ".join(sorted(k.value for k in prov.supported_kinds))
+                    _append(
+                        LLMToolSpec(
+                            name=f"osint__{prov_name}",
+                            description=f"Enrich observable ({kinds_str}) via {prov_name} OSINT.",
+                            parameters={
+                                "type": "object",
+                                "properties": {"target": {"type": "string"}},
+                                "required": ["target"],
+                            },
+                        )
+                    )
+            elif entry.startswith("mcp__") and self._mcp_manager is not None:
+                parts = entry.split("__", 2)
+                if len(parts) != 3:
+                    continue
+                target_slug, target_tool = parts[1], parts[2]
+                for server in self._config.mcp_servers.values():
+                    if not server.enabled:
+                        continue
+                    if target_slug != "*" and server.server_slug != target_slug:
+                        continue
+                    # Never perform outbound HTTP MCP discovery under offline_only=True.
+                    if case is not None and case.offline_only and server.transport == "http":
+                        continue
+                    if server.name not in mcp_cache:
+                        try:
+                            mcp_cache[server.name] = self._mcp_manager.discover_tools(server.name)
+                        except (MCPError, PolicyDeniedError):
+                            mcp_cache[server.name] = []
+                    for discovered in mcp_cache[server.name]:
+                        if target_tool == "*" or discovered.full_name == entry:
+                            _append(
+                                LLMToolSpec(
+                                    name=discovered.full_name,
+                                    description=discovered.sanitized_description,
+                                    parameters=discovered.input_schema,
+                                )
+                            )
         return specs
 
     def _effective_risk_tier(self, tool_name: str, args: Mapping[str, Any]) -> RiskTier:
@@ -510,6 +611,21 @@ class AgentToolBus:
             if wrapper is not None:
                 return wrapper.risk_tier
             return RiskTier.LOCAL_SANDBOX
+        if tool_name.startswith("osint__"):
+            return RiskTier.EXTERNAL_OSINT
+        if tool_name.startswith("mcp__"):
+            parts = tool_name.split("__", 2)
+            if len(parts) == 3:
+                server_slug, tool_slug = parts[1], parts[2]
+                for server in self._config.mcp_servers.values():
+                    if server.server_slug == server_slug:
+                        override = server.tools.get(tool_slug)
+                        if override is not None:
+                            return override.risk_tier
+                        if server.default_risk_tier is not None:
+                            return server.default_risk_tier
+                        return RiskTier.EXTERNAL_OSINT
+            return RiskTier.EXTERNAL_OSINT
         return RiskTier.EXTERNAL_OSINT
 
     def dispatch(
@@ -528,7 +644,7 @@ class AgentToolBus:
         spawn_callback: Callable[[str, str], AgentRunResult] | None = None,
     ) -> dict[str, Any]:
         """Authorize and execute a single tool invocation, returning bounded JSON data."""
-        if tool_name not in agent_def.allowed_tools:
+        if not _is_tool_allowed(tool_name, agent_def.allowed_tools):
             return {
                 "ok": False,
                 "error": f"Tool {tool_name!r} is not in allowed_tools for {agent_def.name!r}.",
@@ -680,6 +796,22 @@ class AgentToolBus:
                     max_bytes=min(raw_max_bytes, max_preview),
                 )
 
+            if tool_name == "core__mitre_lookup":
+                index = self._mitre_index
+                if index is None:
+                    index = MitreAttackIndex.load(self._config)
+                    self._mitre_index = index
+                query = str(args.get("query") or "")
+                tactic = str(args["tactic"]) if args.get("tactic") else None
+                platform = str(args["platform"]) if args.get("platform") else None
+                limit = max(1, min(int(args.get("limit", 20)), 50))
+                results = index.search(query, tactic=tactic, platform=platform, limit=limit)
+                return {
+                    "ok": True,
+                    "count": len(results),
+                    "results": [r.model_dump(mode="json") for r in results],
+                }
+
             if tool_name == "core__create_finding":
                 return self._tool_create_finding(handle=handle, args=args, actor_id=actor_id)
 
@@ -722,6 +854,48 @@ class AgentToolBus:
                 fenced_ptr = fence_tool_pointer(pointer, self._fencer)
                 return {"ok": True, "pointer": fenced_ptr.model_dump(mode="json")}
 
+            if tool_name.startswith("mcp__"):
+                if self._mcp_manager is None:
+                    return {"ok": False, "error": "MCPClientManager is not configured."}
+                pointer = self._mcp_manager.call_tool(
+                    handle,
+                    tool_name,
+                    dict(args),
+                    approval_id=approval_id,
+                    agent_run_id=run.id,
+                    actor_id=actor_id,
+                    max_preview_bytes=max_preview,
+                )
+                fenced_ptr = fence_tool_pointer(pointer, self._fencer)
+                return {"ok": True, "pointer": fenced_ptr.model_dump(mode="json")}
+
+            if tool_name.startswith("osint__"):
+                if self._osint_service is None:
+                    return {"ok": False, "error": "OSINTEnrichmentService is not configured."}
+                prov_name = tool_name[len("osint__") :]
+                target = str(args.get("target") or args.get("entity_id") or "")
+                osint_res = self._osint_service.enrich(
+                    handle,
+                    target,
+                    provider_name=prov_name,
+                    approval_id=approval_id,
+                    agent_run_id=run.id,
+                    actor_id=actor_id,
+                )
+                fenced = self._fencer.fence_json(
+                    osint_res.model_dump(mode="json"),
+                    artifact_id=osint_res.artifact_id,
+                    source=tool_name,
+                )
+                return {
+                    "ok": True,
+                    "provider": osint_res.provider,
+                    "entity_id": osint_res.entity_id,
+                    "artifact_id": osint_res.artifact_id,
+                    "verdict": osint_res.verdict.value,
+                    "result_fenced": fenced.content,
+                }
+
             if tool_name == "core__spawn_subagent":
                 if not agent_def.can_spawn_subagents:
                     return {
@@ -762,6 +936,9 @@ class AgentToolBus:
             PipelineError,
             PackError,
             CaseIntegrityError,
+            MCPError,
+            OSINTError,
+            MitreDataError,
             PivotIRError,
             ValueError,
             TypeError,
@@ -794,6 +971,21 @@ class AgentToolBus:
                         Path(str(bound_params[spec.name])),
                         self._config,
                     )
+
+            def _validate_effective_pipeline(eff_args: dict[str, Any]) -> None:
+                edited_params = eff_args.get("params")
+                if not isinstance(edited_params, Mapping):
+                    raise PipelineError(
+                        "core__run_pipeline effective args must include a 'params' mapping."
+                    )
+                validated = validate_pipeline_params(pipeline, dict(edited_params))
+                for spec in pipeline.params:
+                    if spec.type == "path" and spec.name in validated and validated[spec.name]:
+                        check_ingest_path_not_protected(
+                            Path(str(validated[spec.name])),
+                            self._config,
+                        )
+
             enforcement = self._policy.enforce(
                 handle,
                 PolicyRequest(
@@ -805,6 +997,7 @@ class AgentToolBus:
                     actor_id=actor_id,
                 ),
                 approval_id=approval_id,
+                validate_effective_args=_validate_effective_pipeline,
             )
             if (
                 enforcement.approval is not None
@@ -1271,6 +1464,12 @@ class AgentToolBus:
         check_ingest_path_not_protected(Path(raw_path), self._config)
         proposed_args = dict(args)
 
+        def _validate_effective_ingest(eff_args: dict[str, Any]) -> None:
+            eff_raw_path = str(eff_args.get("path") or "").strip()
+            if not eff_raw_path:
+                raise ToolExecutionError("core__ingest requires 'path'.")
+            check_ingest_path_not_protected(Path(eff_raw_path), self._config)
+
         enforcement = self._policy.enforce(
             handle,
             PolicyRequest(
@@ -1281,6 +1480,7 @@ class AgentToolBus:
                 actor_id=actor_id,
             ),
             approval_id=approval_id,
+            validate_effective_args=_validate_effective_ingest,
         )
         eff = enforcement.effective_args
         eff_path = Path(str(eff.get("path") or raw_path))
@@ -1319,6 +1519,9 @@ class AgentRuntime:
         tool_bus: AgentToolBus | None = None,
         fencer: UntrustedFencer | None = None,
         sanitizer: ReversibleSanitizer | None = None,
+        mcp_manager: MCPClientManager | None = None,
+        osint_service: OSINTEnrichmentService | None = None,
+        mitre_index: MitreAttackIndex | None = None,
     ) -> None:
         self._config = config
         self._registry = registry
@@ -1331,6 +1534,9 @@ class AgentRuntime:
             registry,
             policy_engine=self._policy,
             fencer=self._fencer,
+            mcp_manager=mcp_manager,
+            osint_service=osint_service,
+            mitre_index=mitre_index,
         )
 
     def _build_system_prompt(self, handle: CaseHandle, agent_def: AgentDefinition) -> str:
@@ -1654,12 +1860,7 @@ class AgentRuntime:
         # Resume either the nested PipelineRunner or the paused direct tool call.
         try:
             if pending_pipeline_run_id is not None:
-                pipeline_runner = PipelineRunner(
-                    self._config,
-                    self._registry,
-                    policy_engine=self._policy,
-                )
-                pipe_res = pipeline_runner.resume(
+                pipe_res = self._tool_bus.pipeline_runner.resume(
                     handle,
                     pending_pipeline_run_id,
                     approval_id=approval.id,
@@ -1943,6 +2144,8 @@ class AgentRuntime:
             if event_callback is not None:
                 event_callback(evt)
 
+        sanitizer = self._get_sanitizer(handle)
+
         def _drain_tool_calls(
             tcs: list[LLMToolCall],
             turn_num: int,
@@ -2029,6 +2232,8 @@ class AgentRuntime:
                     {"tool_name": tc.name, "ok": bool(output.get("ok"))},
                     turn_num,
                 )
+            if sanitizer is not None:
+                sanitizer.load_case_entities(handle)
             return None
 
         # Finish any leftover tool calls from a multi-tool turn before calling LLM again.
@@ -2037,9 +2242,8 @@ class AgentRuntime:
             if paused_res is not None:
                 return paused_res
 
-        tool_specs = self._tool_bus.build_tool_specs(agent_def)
+        tool_specs = self._tool_bus.build_tool_specs(agent_def, case=handle.case)
         system_prompt = self._build_system_prompt(handle, agent_def)
-        sanitizer = self._get_sanitizer(handle)
         final_response = ""
 
         turn = turns_completed
@@ -2047,9 +2251,18 @@ class AgentRuntime:
             turn += 1
             total_used = int(run.token_usage.get("total_tokens", 0))
             if total_used >= max_total_tokens:
-                raise AgentRuntimeError(
+                msg = (
                     f"AgentRun {run.id} exceeded token budget ({total_used} >= {max_total_tokens})."
                 )
+                handle.repo.update_agent_run(run.id, status=RunStatus.FAILED, ended_at=utc_now())
+                handle.audit.append(
+                    handle.case.id,
+                    actor_id,
+                    "agent_run_failed",
+                    payload={"agent_run_id": run.id, "error": msg},
+                )
+                handle.manifest = load_case_manifest(handle.case_dir)
+                raise AgentRuntimeError(msg)
 
             def _on_delta(delta: str, _t: int = turn) -> None:
                 _emit("text_delta", {"text": delta}, _t)
